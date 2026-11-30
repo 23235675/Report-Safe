@@ -3,24 +3,13 @@
 const { MongoClient } = require('mongodb');
 
 /*
- * MongoDB connection module — the single shared MongoClient for the whole app.
- * Replaces the former PostgreSQL `pg.Pool` (db/pool.js).
+ * MongoDB connection module — the shared MongoClient for the whole application.
+ * Target: Azure Cosmos DB for MongoDB (RU-based, API v7.0), while local and test
+ * environments use MongoDB 7 directly.
  *
- * Target: Azure Cosmos DB for MongoDB (RU-based, serverless, API v7.0), but the
- * code is plain MongoDB and also runs against a local `mongod` for testing.
- *
- * Configuration (see `.env.example`):
- *   MONGODB_URI   — full connection string (preferred). For Cosmos this is the
- *                   account's "Primary Connection String" and ALREADY contains
- *                   `ssl=true&retrywrites=false&...`. For local dev:
- *                   mongodb://localhost:27017
- *   MONGODB_DB    — database (collection namespace) name. Default 'reportsafe'.
- *
- * COSMOS NOTES:
- *   - retryWrites MUST be false (Cosmos RU-based rejects retryable writes). The
- *     Cosmos connection string sets this; we also force it in options as a
- *     belt-and-suspenders for hand-built URIs.
- *   - TLS is required (the Cosmos URI sets ssl=true).
+ * Configuration:
+ *   MONGODB_URI — MongoDB or Cosmos DB for MongoDB connection string.
+ *   MONGODB_DB  — database name; defaults to 'reportsafe'.
  */
 
 /** @type {import('mongodb').MongoClient | null} */

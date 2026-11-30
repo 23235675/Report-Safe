@@ -214,7 +214,8 @@ Takes ~20–30 minutes. Outputs a `.ipa` file.
 # Edit .env.prod with all your secrets:
 # - AZURE_NH_CONNECTION_STRING
 # - AZURE_NH_HUB_NAME
-# - DATABASE_URL (PostgreSQL)
+# - MONGODB_URI
+# - MONGODB_DB=reportsafe
 # - GOV_TOKEN (something strong)
 # - DOMAIN (your public domain)
 

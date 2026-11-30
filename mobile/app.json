@@ -3,7 +3,7 @@
     "name": "Report Safe",
     "slug": "report-safe",
     "version": "1.0.0",
-    "sdkVersion": "56.0.0",
+    "sdkVersion": "58.0.0",
     "orientation": "portrait",
     "scheme": "reportsafe",
     "userInterfaceStyle": "light",

@@ -1,26 +1,39 @@
-node_modules
+node_modules/
+**/node_modules/
 .expo/
+**/.expo/
 .expo-shared/
 dist/
+**/dist/
+build/
+**/build/
+coverage/
+**/coverage/
+.gradle/
+**/.gradle/
+Pods/
+**/Pods/
+DerivedData/
 web-build/
 *.log
 .env
 .env.*
-# …but keep the committed templates (real secrets stay ignored above).
+.vscode/
+.idea/
+.DS_Store
+# Keep committed environment templates.
 !.env.example
 !.env.prod.example
 
-# stale local database artifacts
+# Local database artifacts
 *.db
 *.db-shm
 *.db-wal
 
-# Mobile push credentials — secrets/project files, never commit.
-# google-services.json: drop it in mobile/ before an Android build (or store as
-# an EAS secret file). Ignored everywhere so the prebuild copy under
-# android/app/ is never committed either. AuthKey_*.p8 / GoogleService-Info.plist likewise.
+# Mobile push credentials
 **/google-services.json
 mobile/GoogleService-Info.plist
 **/AuthKey_*.p8
 *.p8
 .agents/
+.claude/

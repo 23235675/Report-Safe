@@ -41,14 +41,17 @@ billed against the generic ~100 RU/s grant. Then:
 3. **No manual migration** — collections and indexes auto-create on first boot
    (`server/src/db/setup.js`).
 
-Geo queries use a lat/lng bounding-box prefilter + JS haversine (`lib/geo.js`),
-so **no PostGIS/2dsphere is required**. Name search uses `$regex` (Cosmos
-RU-based has no `$text` index) — the same fallback behaviour as before.
+Geo queries use a latitude/longitude bounding-box prefilter plus exact JS Haversine
+checks (`lib/geo.js`). Name search uses `$regex` for MongoDB/Cosmos-compatible
+indexed prefix searches.
 
-> Cost note: this replaced an oversized Azure Database for PostgreSQL. With Free
-> Tier enabled, the provisioned 1,000 RU/s + 25 GB are **$0** — see README
-> "Azure Cost Guardrails" for the verify step and the throughput cap that keeps
-> it there. Keep the Notification Hub on the **Free** tier (1M pushes/mo).
+> Cost note: Azure Cosmos DB for MongoDB Free Tier provides the first 1,000 RU/s
+> and 25 GB at no additional charge where available. Keep collection throughput
+> shared and use `server/src/db/setup.js` without dedicated throughput options.
+>
+> **Important:** the free tier is not available in all regions; if you don't see
+> the option, you may need to select a different region or create a new Azure
+> account (the free tier is per subscription, not per DB).
 
 ---
 
@@ -96,7 +99,7 @@ Never commit `.env.prod`. Two good options on Azure:
 - **App settings** (App Service / Container Apps) — set each variable in the
   portal; they're injected as env vars.
 - **Azure Key Vault** + Key Vault references for the sensitive ones
-  (`GOV_TOKEN`, `DATABASE_URL`, `AZURE_NH_CONNECTION_STRING`).
+  (`GOV_TOKEN`, `MONGODB_URI`, `AZURE_NH_CONNECTION_STRING`).
 
 Generate a strong gov token:
 

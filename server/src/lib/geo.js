@@ -1,12 +1,9 @@
 'use strict';
 
 /**
- * Geo utilities implemented from scratch (no npm packages).
- *
- * PRODUCTION MIGRATION PATH:
- *   In PostgreSQL + PostGIS these computations move into the database via
- *   ST_DWithin / ST_Distance. The function signatures below stay
- *   identical so the service layer does not change.
+ * Geo utilities implemented from scratch for MongoDB and Azure Cosmos DB.
+ * Uses latitude/longitude bounding boxes plus exact Haversine distance checks.
+ * No geospatial database extension or external package is required.
  */
 
 const EARTH_RADIUS_KM = 6371;

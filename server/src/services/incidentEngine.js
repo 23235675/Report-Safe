@@ -15,8 +15,8 @@ const pushService = require('../lib/pushService');
  * mirrors triggerEngine.activateDisaster, but the alert is OPT-IN and NON-GATING:
  * it reaches volunteers (not the victim) and never forces disaster mode.
  *
- * Reuses the same PostGIS-free geo math as everything else (bounding-box
- * prefilter + JS haversine) so it runs identically on Cosmos.
+ * Uses the same MongoDB-compatible bounding-box and Haversine geo logic as the
+ * rest of the application, including Azure Cosmos DB for MongoDB.
  */
 
 /** Two active incidents of the same type within this distance are duplicates. */

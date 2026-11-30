@@ -61,7 +61,7 @@ function publicUser(doc) {
   return { id: _id, ...rest, personal_id: maskPersonalId(rest.personal_id) };
 }
 
-/** A MongoDB duplicate-key error (the former Postgres 23505). */
+/** MongoDB duplicate-key error. */
 function isDupKey(err) {
   return err && err.code === 11000;
 }

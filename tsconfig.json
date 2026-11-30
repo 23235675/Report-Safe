@@ -1,4 +1,13 @@
 {
-  "compilerOptions": {},
-  "extends": "expo/tsconfig.base"
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": false,
+    "skipLibCheck": true,
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "noEmit": true
+  },
+  "include": ["server/**/*.js", "tests/**/*.{js,ts}"],
+  "exclude": ["node_modules", "web/dist", "mobile", "web/node_modules", "mobile/node_modules"]
 }

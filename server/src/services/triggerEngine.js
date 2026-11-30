@@ -97,13 +97,12 @@ function shouldTrigger(signal) {
 
 /**
  * Find an existing active disaster of the same type within DUPLICATE_RADIUS_KM.
- * Works both with PostGIS (ST_DWithin) and without (Haversine formula).
+ * Uses MongoDB bounding-box filters followed by exact Haversine distance checks.
  * @param {object} signal
  * @returns {Promise<object | undefined>}
  */
 async function findDuplicateActive(signal) {
-  // Bounding-box prefilter (index-friendly) then exact haversine — same
-  // PostGIS-free math as before, now in JS (works identically on Cosmos).
+  // Bounding-box prefilter (index-friendly) followed by exact haversine.
   const bb = boundingBox(signal.lat, signal.lng, DUPLICATE_RADIUS_KM);
   const candidates = await collection('disasters').find({
     active: true,
@@ -119,8 +118,7 @@ async function findDuplicateActive(signal) {
 
 /**
  * Find registered device push handles whose last known location is inside the
- * disaster radius. Mirrors findDuplicateActive's Haversine (PostGIS-free) math
- * so it works on managed Postgres without the extension.
+ * disaster radius. Uses the shared MongoDB bounding-box and Haversine logic.
  * @param {object} disaster
  * @returns {Promise<Array<{token:string, platform:string}>>}
  */
@@ -139,11 +137,9 @@ async function findDevicesInRadius(disaster) {
 }
 
 /**
- * Find REGISTERED users inside the disaster radius — the affected people whose
- * confirmed loved ones should be alerted. Sources both live device locations and
- * any reports filed from inside the zone (Haversine, PostGIS-free), so it catches
- * app-open users and reporters alike. One row per distinct user, with the display
- * name used in the relative's notification.
+ * Find registered users inside the disaster radius whose confirmed loved ones
+ * should be alerted. Uses live device locations and reports inside the zone,
+ * returning one row per distinct user for notification delivery.
  * @param {object} disaster
  * @returns {Promise<Array<{user_id:string, name:string}>>}
  */
