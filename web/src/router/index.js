@@ -27,6 +27,11 @@ const routes = [
     // router-level guard here — it shows the login form when unauthenticated.
     meta: { adminRoute: true },
   },
+  { 
+    path: '/r/:token', 
+    name: 'quick-reply', 
+    component: () => import('../views/QuickReplyView.vue') 
+  },
 ];
 
 const router = createRouter({

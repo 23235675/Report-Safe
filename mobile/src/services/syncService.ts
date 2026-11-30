@@ -31,6 +31,21 @@ function isPermanentRejection(status?: number): boolean {
 }
 
 /**
+ * Initialize mesh listener
+ */
+export function initMeshListener() {
+  meshTransport.onReceive(async (reports, fromPeer) => {
+    for (const report of reports) {
+      // Create a mock signature for now
+      const mockSignature = 'mock-signature-' + Date.now();
+      await outboxDb.enqueueMeshRelay(report, fromPeer.id, mockSignature);
+    }
+    // Try to deliver if we have internet
+    attemptDelivery();
+  });
+}
+
+/**
  * Submit a report. Always persists to the local outbox first, then attempts
  * delivery through the available layers.
  */
@@ -67,6 +82,29 @@ export async function attemptDelivery(reportId?: string): Promise<DeliveryResult
       let delivered = 0;
       let rejected = 0;
       let lastError: string | undefined;
+
+      // Handle batch relay of mesh reports
+      const meshRelays = await outboxDb.getPendingMeshRelays();
+      if (meshRelays.length > 0) {
+        const relayPayload = meshRelays.map(r => ({
+          originalPayload: {
+            reportId: r.payload.id,
+            timestamp: new Date(r.payload.created_at).toISOString(),
+            status: r.payload.status,
+            lat: r.payload.lat,
+            lng: r.payload.lng
+          },
+          signature: r.signature
+        }));
+        
+        // Mock relayId
+        const relayId = 'mock-relay-id';
+        const result = await apiClient.batchRelayReports(relayId, relayPayload);
+        if (result.ok || isPermanentRejection(result.status)) {
+          await outboxDb.markMeshRelaysSent(meshRelays.map(r => r.id));
+        }
+      }
+
       for (const report of pending) {
         const { ok, status, error } = await apiClient.submitReport(report);
         if (ok) {

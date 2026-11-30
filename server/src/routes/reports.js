@@ -1,7 +1,8 @@
 'use strict';
 
 const express = require('express');
-const { ReportSchema, RescueQuerySchema, ReportSearchQuerySchema } = require('../lib/zodSchemas');
+const { ReportSchema, RescueQuerySchema, ReportSearchQuerySchema, BatchRelaySchema } = require('../lib/zodSchemas');
+const { verifySignature } = require('../lib/cryptoHelper');
 const { authGuard, authenticate } = require('../lib/authGuard');
 const { rateLimit } = require('../lib/rateLimit');
 const { collection } = require('../db/mongo');
@@ -154,6 +155,54 @@ module.exports = function createReportsRouter(io) {
       return res.status(201).json({ ok: true, data: { id: result.id } });
     } catch (err) {
       console.error('[routes/reports POST /] failed to store report:', err);
+      return res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  router.post('/batch-relay', authenticate, ingestLimiter, async (req, res) => {
+    try {
+      const parsed = BatchRelaySchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: 'Validation failed', details: parsed.error.errors });
+      }
+
+      const { reports } = parsed.data;
+      const validReports = [];
+      const now = Date.now();
+      const MAX_AGE_MS = 72 * 60 * 60 * 1000;
+
+      for (const item of reports) {
+        const publicKey = item.publicKey || null; // No PKI yet for users
+        if (!verifySignature(item.originalPayload, item.signature, publicKey)) {
+          continue;
+        }
+
+        const reportTime = new Date(item.originalPayload.timestamp).getTime();
+        if (now - reportTime > MAX_AGE_MS) {
+          continue;
+        }
+
+        validReports.push({
+          id: item.originalPayload.reportId,
+          status: item.originalPayload.status.toLowerCase(),
+          lat: item.originalPayload.lat,
+          lng: item.originalPayload.lng,
+          user_type: 'mobile',
+          relay_count: 1,
+          name: 'Unknown via Mesh', // Requires a name
+          reported_by: 'self',
+          created_at: reportTime
+        });
+      }
+
+      for (const data of validReports) {
+        await reportStore.upsertReport(data);
+      }
+
+      await realtimeService.broadcastStats(io);
+      return res.status(201).json({ ok: true, data: { processed: validReports.length, total: reports.length } });
+    } catch (err) {
+      console.error('[routes/reports POST /batch-relay] failed:', err);
       return res.status(500).json({ error: 'Internal server error' });
     }
   });

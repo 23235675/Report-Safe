@@ -111,6 +111,17 @@ export async function getRescueView(lat, lng, radius, token) {
   ), 'results');
 }
 
+export async function getHeatmap() {
+  return reshape(await request('/api/zones/heatmap'), 'heatmap');
+}
+
+export async function submitQuickReply(token, status, lat, lng) {
+  return request('/api/reports/quick', {
+    method: 'POST',
+    body: JSON.stringify({ token, status, lat, lng }),
+  });
+}
+
 export async function getStats({ excludeWeb = false } = {}) {
   return reshape(await request(`/api/reports/stats${excludeWeb ? '?exclude_web=true' : ''}`), 'stats');
 }

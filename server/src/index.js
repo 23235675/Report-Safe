@@ -35,6 +35,11 @@ const createIncidentsRouter = require('./routes/incidents');
 const createAedRouter       = require('./routes/aed');
 const createMissingPersonsRouter = require('./routes/missingPersons');
 const createAdminRouter     = require('./routes/admin');
+const createTspRouter       = require('./routes/tsp');
+const createQuickReplyRouter = require('./routes/quickReply');
+const createDangerZonesRouter = require('./routes/dangerZones');
+const tspInferenceEngine    = require('./services/tspInferenceEngine');
+const heatmapEngine         = require('./services/heatmapEngine');
 const { seedAdmin }         = require('./db/seedAdmin');
 
 async function bootstrap() {
@@ -156,6 +161,33 @@ async function bootstrap() {
   app.use('/api/aed',         createAedRouter());
   app.use('/api/missing-persons', createMissingPersonsRouter(io));
   app.use('/api/admin',       createAdminRouter());
+  app.use('/api/tsp',         createTspRouter());
+  app.use('/api/quick-reply', createQuickReplyRouter());
+  app.use('/api/zones',       createDangerZonesRouter());
+  // also handle GET /r/:token for quick reply 1-tap SMS webview if needed, or web will serve it.
+  app.get('/r/:token', (req, res) => {
+    // Basic redirect or simple HTML page for the 1-Tap SMS
+    res.send(`
+      <!DOCTYPE html>
+      <html>
+      <head><meta name="viewport" content="width=device-width, initial-scale=1"></head>
+      <body>
+        <h2>1-Tap Reply</h2>
+        <button onclick="send('SAFE')">I'm Safe</button>
+        <button onclick="send('DISTRESS')">I Need Help</button>
+        <script>
+          function send(status) {
+            fetch('/api/quick-reply/${req.params.token}', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ status })
+            }).then(() => alert('Thank you. Status updated.'));
+          }
+        </script>
+      </body>
+      </html>
+    `);
+  });
 
   // 7. Serve the compiled Vue frontend in production.
   const webDist = path.join(__dirname, '..', '..', 'web', 'dist');
@@ -182,6 +214,10 @@ async function bootstrap() {
   // 9b. PDPO data-retention purge job (no-op unless RETENTION_DAYS > 0)
   retentionService.startRetention();
 
+  // 9c. L2 TSP & Heatmap Engines
+  tspInferenceEngine.startEngine();
+  heatmapEngine.startEngine();
+
   // 10. Listen
   const PORT = Number(process.env.PORT) || 3001;
   server.listen(PORT, () => {
@@ -198,6 +234,8 @@ async function bootstrap() {
     incidentEngine.stopPolling?.();
     missingPersonService.stopEscalation?.();
     retentionService.stopRetention?.();
+    tspInferenceEngine.stopEngine?.();
+    heatmapEngine.stopEngine?.();
     realtimeService.stopStatsTimer?.();
     server.close(() => logger.info('http_closed'));
     try { await closeDb(); } catch (err) { logger.error('pool_close_failed', { error: err.message }); }

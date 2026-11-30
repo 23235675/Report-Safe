@@ -578,3 +578,24 @@ export async function setResponderProfile(payload: {
   if (!uid) throw new Error('Sign in first to become a responder.');
   await authedRequest(`/api/users/${uid}/responder`, { method: 'PATCH', body: JSON.stringify(payload) });
 }
+
+export async function batchRelayReports(relayId: string, reports: { originalPayload: any; signature: string }[]): Promise<{ ok: boolean; processed?: number; total?: number; status?: number; error?: string }> {
+  try {
+    const res = await fetchWithTimeout(`${API_BASE_URL}/api/reports/batch-relay`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(getAccessToken() ? { Authorization: `Bearer ${getAccessToken()}` } : {}),
+      },
+      body: JSON.stringify({ relayId, reports }),
+    });
+    if (res.ok) {
+      const body = await res.json();
+      return { ok: true, processed: body.data?.processed, total: body.data?.total };
+    }
+    const errBody = await res.json().catch(() => ({}));
+    return { ok: false, status: res.status, error: errBody.error || res.statusText };
+  } catch (err: any) {
+    return { ok: false, error: err.message };
+  }
+}

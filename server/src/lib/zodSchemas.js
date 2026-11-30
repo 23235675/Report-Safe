@@ -323,7 +323,61 @@ const MissingPersonUpdateSchema = z.object({
   notes:       z.string().max(2000).optional().nullable(),
 });
 
+// ── TSP Telemetry & Heatmap ──────────────────────────────────────────
+
+const TspTelemetrySchema = z.object({
+  records: z.array(z.object({
+    subscriber_token: z.string().min(1),
+    timestamp: z.string().datetime(),
+    lat: z.number().min(-90).max(90),
+    lng: z.number().min(-180).max(180),
+    tower_id: z.string().min(1)
+  })).max(1000)
+});
+
+const TspTowerSchema = z.object({
+  tower_id: z.string().min(1),
+  status: z.enum(['UP', 'DOWN']),
+  timestamp: z.string().datetime()
+});
+
+const QuickReplySchema = z.object({
+  status: z.enum(['SAFE', 'DISTRESS']),
+  additional_info: z.string().max(255).optional(),
+  lat: z.number().optional(),
+  lng: z.number().optional()
+});
+
+const HeatmapQuerySchema = z.object({
+  minLat: z.coerce.number(),
+  maxLat: z.coerce.number(),
+  minLng: z.coerce.number(),
+  maxLng: z.coerce.number()
+});
+
+const BatchRelaySchema = z.object({
+  relayId: z.string().uuid(),
+  reports: z.array(z.object({
+    originalPayload: z.object({
+      reportId: z.string().uuid(),
+      timestamp: z.string().datetime(),
+      status: z.enum(['SAFE', 'MISSING', 'UNRESPONSIVE', 'safe', 'injured', 'need_help', 'awaiting_response', 'potentially_missing', 'missing', 'verified_missing', 'rescued', 'deceased']),
+      lat: z.number().min(-90).max(90),
+      lng: z.number().min(-180).max(180)
+    }),
+    signature: z.string()
+  }))
+});
+
+const ZoneClearanceSchema = z.object({
+  rescuerId: z.string().uuid().optional(),
+  clearanceNotes: z.string().optional(),
+  timestamp: z.string().datetime()
+});
+
 module.exports = {
+  BatchRelaySchema,
+  ZoneClearanceSchema,
   IncidentCreateSchema,
   IncidentRespondSchema,
   ResponderProfileSchema,
@@ -331,6 +385,10 @@ module.exports = {
   normalizePhone,
   MissingPersonCreateSchema,
   MissingPersonUpdateSchema,
+  TspTelemetrySchema,
+  TspTowerSchema,
+  QuickReplySchema,
+  HeatmapQuerySchema,
   isValidHKID,
   isValidHKIDChecksum,
   hkidIsValid,

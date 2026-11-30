@@ -32,6 +32,9 @@ const COLLECTIONS = [
   'incidents',           // CFR: 999/CAD point dispatches needing nearby responders
   'incident_responses',  // CFR: one row per responder per incident
   'aed_locations',       // CFR: public AED registry (seed now, gov import later)
+  'tsp_telemetry',
+  'tsp_towers',
+  'danger_grid_cache',
 ];
 
 // L2: collections that were created + indexed but never read/written. Dropped on
@@ -217,6 +220,25 @@ async function setup() {
   await db.collection('aed_locations').createIndexes([
     { key: { lat: 1, lng: 1 }, name: 'idx_aed_lat_lng' },
     { key: { active: 1 }, name: 'idx_aed_active' },
+  ]);
+
+  // ── tsp_telemetry ──────────────────────────────────────────────
+  await db.collection('tsp_telemetry').createIndexes([
+    { key: { subscriber_token: 1, timestamp: -1 }, name: 'idx_tsp_telemetry_token_ts' },
+    { key: { tower_id: 1, timestamp: -1 }, name: 'idx_tsp_telemetry_tower_ts' }
+  ]);
+
+  // ── tsp_towers ───────────────────────────────────────────────
+  await db.collection('tsp_towers').createIndexes([
+    { key: { status: 1 }, name: 'idx_tsp_towers_status' },
+    { key: { tower_id: 1 }, name: 'idx_tsp_towers_id', unique: true },
+    { key: { lat: 1, lng: 1 }, name: 'idx_tsp_towers_lat_lng' }
+  ]);
+
+  // ── danger_grid_cache ───────────────────────────────────────────
+  await db.collection('danger_grid_cache').createIndexes([
+    { key: { center_lat: 1, center_lng: 1 }, name: 'idx_danger_grid_center' },
+    { key: { danger_score: -1 }, name: 'idx_danger_grid_score' }
   ]);
 
   console.log('[db/setup] MongoDB collections + indexes ready');

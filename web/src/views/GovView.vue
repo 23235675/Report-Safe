@@ -1,12 +1,13 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue';
-import { getRescueView, getDisasters, getShelters, createIncident, getActiveIncidents, resolveIncident } from '../api.js';
+import { getRescueView, getDisasters, getShelters, createIncident, getActiveIncidents, resolveIncident, getHeatmap } from '../api.js';
 import { GOV_TOKEN_KEY } from '../router/index.js';
 import { useSocket } from '../socket.js';
 import TriageRow from '../components/TriageRow.vue';
 import LeafletMap from '../components/LeafletMap.vue';
 import StatusIcon from '../components/StatusIcon.vue';
 import StatusBadge from '../components/StatusBadge.vue';
+import DangerZoneSidebar from '../components/gov/DangerZoneSidebar.vue';
 import { STATUS_SHORT, STATUS_COLOR_VIVID } from '../iconography.js';
 
 // ── Auth ──────────────────────────────────────────────────────────
@@ -29,6 +30,8 @@ const sheltersGlobal = ref([]); // unscoped by disaster — fixed wide radius
 const loading     = ref(false);
 const highlightId = ref(null);
 const selectedPersonId = ref(null);
+const heatmapData = ref([]);
+const clusters    = ref([]);
 
 // Map scope: 'all' shows every user/shelter/disaster zone; 'disaster' scopes
 // to the currently selected disaster's radius (same data as the side panels).
@@ -57,6 +60,7 @@ const mapLayers = ref({
   safe:                false,
   shelters:            true,
   hospitals:           true,
+  heatmap:             true,
 });
 
 // ── Alert log (ring buffer, last 20) ─────────────────────────────
@@ -309,18 +313,34 @@ async function fetchAll() {
   loading.value = true;
   try {
     const lat = center.value.lat, lng = center.value.lng, r = radius.value;
-    const [rescueRes, globalRes, disasterRes, shelterRes, shelterGlobalRes] = await Promise.all([
+    const [rescueRes, globalRes, disasterRes, shelterRes, shelterGlobalRes, heatRes] = await Promise.all([
       getRescueView(lat, lng, r, token.value),
       getRescueView(center.value.lat, center.value.lng, 1000, token.value),
       getDisasters(),
       getShelters({ lat, lng, radius: r * 2 }),
       getShelters({ lat: center.value.lat, lng: center.value.lng, radius: 500 }),
+      getHeatmap().catch(() => ({ heatmap: { points: [], clusters: [] } }))
     ]);
     allResults.value       = rescueRes.results   || [];
     allResultsGlobal.value = globalRes.results   || [];
     disasters.value  = disasterRes.disasters || [];
     shelters.value   = shelterRes.shelters  || [];
     sheltersGlobal.value = shelterGlobalRes.shelters || [];
+    const rawHeatmap = heatRes.heatmap || [];
+    if (Array.isArray(rawHeatmap)) {
+      heatmapData.value = rawHeatmap.map(g => ({ lat: g.center_lat, lng: g.center_lng, weight: g.danger_score }));
+      clusters.value = rawHeatmap.map(g => ({
+        id: g.grid_id,
+        name: 'Grid ' + g.grid_id.replace('grid_', ''),
+        severity: g.danger_score > 50 ? 'CRITICAL' : g.danger_score > 20 ? 'HIGH' : 'MEDIUM',
+        reportCount: Math.round(g.danger_score),
+        updatedAt: Date.now()
+      }));
+    } else {
+      heatmapData.value = rawHeatmap.points || [];
+      clusters.value = rawHeatmap.clusters || [];
+    }
+    
     loadIncidents();
   } catch (err) {
     if (err.status === 401) {
@@ -366,6 +386,12 @@ function onMarkerClick(reportId) {
   });
   const r = allResultsGlobal.value.find((x) => x.id === reportId) || allResults.value.find((x) => x.id === reportId);
   if (r) leafletMapRef.value?.flyTo(r.lat, r.lng);
+}
+
+function onClusterSelect(cluster) {
+  if (leafletMapRef.value && cluster.lat && cluster.lng) {
+    leafletMapRef.value.flyTo(cluster.lat, cluster.lng);
+  }
 }
 
 // Keep the header coordinates honest: track the live map centre as the user
@@ -466,6 +492,7 @@ function relativeTime(ts) {
             <button :class="{ active: activeSection === 'rescue-queue' }" @click="activeSection = 'rescue-queue'">TRIAGE</button>
             <button :class="{ active: activeSection === 'incidents' }" @click="activeSection = 'incidents'">DISASTERS</button>
             <button :class="{ active: activeSection === 'cfr' }" @click="activeSection = 'cfr'">DISPATCH</button>
+            <button :class="{ active: activeSection === 'clusters' }" @click="activeSection = 'clusters'">CLUSTERS</button>
             <button :class="{ active: activeSection === 'tools' }" @click="activeSection = 'tools'">LAYERS</button>
           </div>
 
@@ -557,6 +584,11 @@ function relativeTime(ts) {
               <div v-if="incidents.length === 0" class="cyber-empty-notice">No active incidents.</div>
             </div>
 
+            <!-- CLUSTERS (Heatmap) -->
+            <div v-if="activeSection === 'clusters'" class="sub-wrapper" style="padding: 0;">
+              <DangerZoneSidebar :clusters="clusters" @select="onClusterSelect" />
+            </div>
+
             <!-- LAYERS / TOOLS -->
             <div v-if="activeSection === 'tools'" class="sub-wrapper">
               <div class="form-title">TOPOLOGICAL FILTERS</div>
@@ -582,7 +614,7 @@ function relativeTime(ts) {
               <button :class="{ active: mapScope === 'all' }" @click="mapScope = 'all'">ALL</button>
               <button :class="{ active: mapScope === 'disaster' }" @click="mapScope = 'disaster'">BY DISASTER</button>
             </div>
-            <LeafletMap ref="leafletMapRef" :reports="mapReports" :disasters="mapDisasterZones" :shelters="mapShelters" :layers="mapLayers" @markerClick="onMarkerClick" @move="onMapMove" />
+            <LeafletMap ref="leafletMapRef" :reports="mapReports" :disasters="mapDisasterZones" :shelters="mapShelters" :heatmapData="heatmapData" :showHeatmap="mapLayers.heatmap" :layers="mapLayers" @markerClick="onMarkerClick" @move="onMapMove" />
           </div>
 
           <div class="pane-analytics-dock">

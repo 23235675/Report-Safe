@@ -47,6 +47,8 @@ vi.mock('../mobile/src/db/outboxDb', () => ({
       }
     }),
     getAll: vi.fn(async () => [...mocks.store.values()]),
+    getPendingMeshRelays: vi.fn(async () => []),
+    markMeshRelaysSent: vi.fn(async () => {}),
   },
 }));
 

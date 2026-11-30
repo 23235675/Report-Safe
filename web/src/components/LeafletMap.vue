@@ -2,14 +2,17 @@
 import { ref, onMounted, onUnmounted, nextTick, watch } from 'vue';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
+import 'leaflet.heat';
 import { ICONS } from './icons.js';
 import { SHELTER_ICON, STATUS_COLOR_VIVID } from '../iconography.js';
 
 const props = defineProps({
-  reports:   { type: Array, default: () => [] },
-  disasters: { type: Array, default: () => [] },
-  shelters:  { type: Array, default: () => [] },
-  layers:    { type: Object, default: null },
+  reports:     { type: Array, default: () => [] },
+  disasters:   { type: Array, default: () => [] },
+  shelters:    { type: Array, default: () => [] },
+  heatmapData: { type: Array, default: () => [] },
+  showHeatmap: { type: Boolean, default: false },
+  layers:      { type: Object, default: null },
 });
 const emit = defineEmits(['markerClick', 'move']);
 
@@ -19,6 +22,7 @@ let map           = null;
 let reportLayer   = null;
 let shelterLayer  = null;
 let disasterLayer = null;
+let heatmapLayer  = null;
 
 // Gov EOC map palette — one source of truth shared with the Admin console and
 // the Gov dashboard (iconography.js STATUS_COLOR_VIVID): safe green, rescued
@@ -69,10 +73,26 @@ function renderAll() {
     if (typeof r.lat !== 'number' || typeof r.lng !== 'number') continue;
     const marker = L.marker([r.lat, r.lng], { icon: reportIcon(r.status, r.priority ?? 3) });
     const statusLabel = (r.status || '').replace(/_/g, ' ').toUpperCase();
+    let sourceIcon = '📱';
+    let sourceColor = '#16a34a';
+    let sourceBg = '#dcfce7';
+    let sourceLabel = 'App Report';
+    const sType = r.reported_by === 'family' ? 'proxy' : (r.source || 'app').toLowerCase();
+    
+    if (sType.includes('sms') || sType === '1-tap sms') {
+      sourceIcon = '✉️'; sourceColor = '#2563eb'; sourceBg = '#dbeafe'; sourceLabel = '1-Tap SMS';
+    } else if (sType.includes('proxy')) {
+      sourceIcon = '🌐'; sourceColor = '#ca8a04'; sourceBg = '#fef9c3'; sourceLabel = 'Proxy';
+    } else if (sType.includes('tsp') || sType.includes('inference')) {
+      sourceIcon = '📡'; sourceColor = '#9333ea'; sourceBg = '#f3e8ff'; sourceLabel = 'TSP Inference';
+    }
+
+    const badgeHtml = `<span style="display:inline-flex;align-items:center;gap:4px;padding:2px 6px;border-radius:4px;font-size:9px;font-weight:bold;background:${sourceBg};color:${sourceColor};margin-top:4px;">${sourceIcon} ${sourceLabel}</span>`;
+
     marker.bindTooltip(
       `<strong>${r.name}</strong><br>${statusLabel}` +
       (r.distance_km != null ? `<br>${r.distance_km.toFixed(1)} km` : '') +
-      (r.reporter_name ? `<br><em>via ${r.reporter_name}</em>` : ''),
+      `<br>${badgeHtml}`,
       { sticky: true }
     );
     marker.on('click', () => { emit('markerClick', r.id); map.flyTo([r.lat, r.lng], Math.max(map.getZoom(), 14)); });
@@ -107,6 +127,19 @@ function renderAll() {
     circle.bindTooltip(`<strong>${d.type}</strong><br>${d.radius_km} km radius`, { sticky: true });
     circle.on('click', () => map.fitBounds(circle.getBounds().pad(0.2)));
     circle.addTo(disasterLayer);
+  }
+
+  if (heatmapLayer) {
+    map.removeLayer(heatmapLayer);
+  }
+  if (props.showHeatmap && props.heatmapData.length > 0 && L.heatLayer) {
+    const heatPoints = props.heatmapData.map(p => [p.lat, p.lng, p.weight || 1]);
+    heatmapLayer = L.heatLayer(heatPoints, {
+      radius: 25,
+      blur: 15,
+      maxZoom: 17,
+      gradient: { 0.4: 'blue', 0.6: 'cyan', 0.7: 'lime', 0.8: 'yellow', 1.0: 'red' }
+    }).addTo(map);
   }
 
   fitToContent();
@@ -146,7 +179,7 @@ onMounted(() => {
   nextTick(() => map && map.invalidateSize());
 });
 
-watch(() => [props.reports, props.shelters, props.disasters], renderAll, { deep: true });
+watch(() => [props.reports, props.shelters, props.disasters, props.heatmapData, props.showHeatmap], renderAll, { deep: true });
 
 onUnmounted(() => {
   if (map) { map.remove(); map = null; }

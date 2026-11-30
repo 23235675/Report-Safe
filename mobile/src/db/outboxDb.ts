@@ -37,6 +37,14 @@ async function getDb(): Promise<SQLite.SQLiteDatabase> {
           created_at INTEGER NOT NULL,
           updated_at INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS mesh_relays (
+          id TEXT PRIMARY KEY,
+          payload TEXT NOT NULL,
+          signature TEXT NOT NULL,
+          status TEXT DEFAULT 'pending',
+          from_peer_id TEXT,
+          created_at INTEGER NOT NULL
+        );
       `);
       return db;
     });
@@ -156,6 +164,61 @@ export async function markRelayed(id: string, peerId: string): Promise<void> {
   }
 }
 
+export interface MeshRelayRow {
+  id: string;
+  payload: PendingReport;
+  signature: string;
+  status: string;
+  from_peer_id: string;
+}
+
+export async function enqueueMeshRelay(report: PendingReport, peerId: string, signature: string): Promise<void> {
+  try {
+    const db = await getDb();
+    const now = Date.now();
+    await db.runAsync(
+      `INSERT OR IGNORE INTO mesh_relays (id, payload, signature, status, from_peer_id, created_at)
+       VALUES (?, ?, ?, 'pending', ?, ?)`,
+      [report.id, JSON.stringify(report), signature, peerId, now]
+    );
+  } catch (err) {
+    console.error('[outboxDb.enqueueMeshRelay] failed:', err);
+  }
+}
+
+export async function getPendingMeshRelays(): Promise<MeshRelayRow[]> {
+  try {
+    const db = await getDb();
+    const rows = await db.getAllAsync<{ id: string; payload: string; signature: string; status: string; from_peer_id: string }>(
+      `SELECT * FROM mesh_relays WHERE status = 'pending' ORDER BY created_at ASC`
+    );
+    return rows.map((r) => ({
+      id: r.id,
+      payload: JSON.parse(r.payload) as PendingReport,
+      signature: r.signature,
+      status: r.status,
+      from_peer_id: r.from_peer_id
+    }));
+  } catch (err) {
+    console.error('[outboxDb.getPendingMeshRelays] failed:', err);
+    return [];
+  }
+}
+
+export async function markMeshRelaysSent(ids: string[]): Promise<void> {
+  if (ids.length === 0) return;
+  try {
+    const db = await getDb();
+    const placeholders = ids.map(() => '?').join(',');
+    await db.runAsync(
+      `UPDATE mesh_relays SET status = 'sent' WHERE id IN (${placeholders})`,
+      ids
+    );
+  } catch (err) {
+    console.error('[outboxDb.markMeshRelaysSent] failed:', err);
+  }
+}
+
 /**
  * Return every row (any status) — used for diagnostics / pending counts.
  */
@@ -179,4 +242,7 @@ export const outboxDb = {
   markSent,
   markRelayed,
   getAll,
+  enqueueMeshRelay,
+  getPendingMeshRelays,
+  markMeshRelaysSent,
 };

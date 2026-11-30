@@ -18,7 +18,8 @@
     "test": "vitest run",
     "db:up": "cd server && npm run db:up",
     "db:down": "cd server && npm run db:down",
-    "db:reset": "cd server && npm run db:reset"
+    "db:reset": "cd server && npm run db:reset",
+    "sim:tsp": "node scripts/sim-tsp.js"
   },
   "devDependencies": {
     "@babel/plugin-transform-class-properties": "^7.29.7",

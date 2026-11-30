@@ -3,6 +3,7 @@ import { computed } from 'vue';
 import StatusBadge from './StatusBadge.vue';
 import StatusIcon from './StatusIcon.vue';
 import AppIcon from './AppIcon.vue';
+import SourceBadge from './SourceBadge.vue';
 
 const props = defineProps({
   report:    { type: Object,  required: true },
@@ -43,11 +44,11 @@ function relativeTime(ts) {
       <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 2px; flex-wrap: wrap;">
         <span style="font-size: 12px; font-weight: 700; color: var(--text-hi);">{{ report.name }}</span>
         <StatusBadge :status="report.status" :short="true" :vivid="true" />
-        <span
-          v-if="report.reported_by === 'family'"
-          class="proxy-tag"
-          title="Reported on behalf by a family member"
-        ><AppIcon name="people" :size="10" /> Proxy</span>
+        <SourceBadge 
+          :source="report.reported_by === 'family' ? 'proxy' : (report.source || 'app')" 
+          :timestamp="report.updated_at" 
+          :details="report.source_details"
+        />
       </div>
       <div class="muted" style="font-size: 10px; line-height: 1.45;">
         <span class="inline-ico"><AppIcon name="navigate" :size="11" /> {{ distance }}</span>
