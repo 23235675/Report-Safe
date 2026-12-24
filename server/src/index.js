@@ -38,11 +38,53 @@ const createAdminRouter     = require('./routes/admin');
 const createTspRouter       = require('./routes/tsp');
 const createQuickReplyRouter = require('./routes/quickReply');
 const createDangerZonesRouter = require('./routes/dangerZones');
+const createSignalsRouter     = require('./routes/signals');
+const createHkGeoRouter       = require('./routes/hkGeo');
 const tspInferenceEngine    = require('./services/tspInferenceEngine');
 const heatmapEngine         = require('./services/heatmapEngine');
+const crisisClassifier      = require('./services/crisisClassifier');
+const frontlineFusionEngine = require('./services/frontlineFusionEngine');
+const spatiotemporalPredictor = require('./services/spatiotemporalPredictor');
 const { seedAdmin }         = require('./db/seedAdmin');
 
+/**
+ * Boot-time demo seeding is strictly opt-in (SEED_DEMO_DATA=true) so a clean
+ * DEMO_MODE=false environment never boots with phantom active disasters.
+ * Does not affect Demo Director manual scenario loading.
+ */
+function shouldAutoSeed(env = process.env) {
+  return env?.SEED_DEMO_DATA === 'true';
+}
+
+const INSECURE_DEFAULTS = new Set([
+  'dev-gov-secret-change-me',
+  'admin123',
+  'changeme',
+  'secret',
+  '*',
+]);
+
+/**
+ * Production fail-closed boot guard (GAP-08): refuses to start in NODE_ENV=production
+ * when mandatory security secrets or allowlists are missing or left at dev defaults.
+ */
+function validateProductionEnv(env = process.env) {
+  if (env?.NODE_ENV !== 'production') return;
+  const required = ['GOV_TOKEN', 'TSP_API_KEY', 'SUPER_ADMIN_PASSWORD', 'CORS_ORIGIN', 'ADMIN_IP_ALLOWLIST'];
+  const bad = [];
+  for (const key of required) {
+    const val = String(env[key] || '').trim();
+    if (!val || INSECURE_DEFAULTS.has(val.toLowerCase())) {
+      bad.push(key);
+    }
+  }
+  if (bad.length > 0) {
+    throw new Error(`Production boot aborted — missing or insecure env vars: ${bad.join(', ')}`);
+  }
+}
+
 async function bootstrap() {
+  validateProductionEnv();
   // 0. Redis — optional; falls back gracefully to single-instance behaviour.
   let redisPair = null;
   try {
@@ -59,14 +101,16 @@ async function bootstrap() {
   // 1. Database
   await setup();
 
-  // 2. Seed demo data only if empty
-  try {
-    const result = await seed();
-    if (result.seeded) {
-      logger.info('seed_complete', { disasters: result.disasters, users: result.users });
+  // 2. Seed demo data only when explicitly opted in via SEED_DEMO_DATA=true
+  if (shouldAutoSeed()) {
+    try {
+      const result = await seed();
+      if (result.seeded) {
+        logger.info('seed_complete', { disasters: result.disasters, users: result.users });
+      }
+    } catch (err) {
+      logger.error('seed_failed', { error: err.message });
     }
-  } catch (err) {
-    logger.error('seed_failed', { error: err.message });
   }
 
   // 2b. Provision super admin account from env vars (idempotent).
@@ -98,6 +142,7 @@ async function bootstrap() {
   // report surge can't exhaust the shared quota and block users from fetching
   // shelters / disaster status. Backed by Redis when scaling.
   const apiLimiter = rateLimit({
+    prefix: 'api-global',
     windowMs: 60 * 1000,
     max: Number(process.env.RATE_LIMIT_PER_MIN) || 300,
     failClosed: true, // M9: a Redis outage must not silently disable abuse protection
@@ -112,6 +157,7 @@ async function bootstrap() {
   // 4. HTTP server + Socket.IO (with Redis adapter when available)
   const server = http.createServer(app);
   const io     = realtimeService.initSocketIO(server, redisPair);
+  app.set('io', io);
 
   // 5. Health + observability (B23). Split liveness from readiness so an
   //    orchestrator can tell "process up" from "dependencies ready":
@@ -164,29 +210,43 @@ async function bootstrap() {
   app.use('/api/tsp',         createTspRouter());
   app.use('/api/quick-reply', createQuickReplyRouter());
   app.use('/api/zones',       createDangerZonesRouter());
-  // also handle GET /r/:token for quick reply 1-tap SMS webview if needed, or web will serve it.
+  app.use('/api/signals',     createSignalsRouter(io));
+  app.use('/api/hk-geo',      createHkGeoRouter());
+  // Lightweight (<2 KB) CSP-compliant 1-Tap SMS endpoint (no inline scripts, no XSS).
+  app.get('/r-client.js', (req, res) => {
+    res.type('application/javascript').send(
+      `document.addEventListener('DOMContentLoaded',function(){` +
+      `var parts=window.location.pathname.split('/').filter(Boolean);` +
+      `var tok=parts[parts.length-1]||'';` +
+      `document.querySelectorAll('button[data-status]').forEach(function(btn){` +
+      `btn.addEventListener('click',function(){` +
+      `var st=btn.getAttribute('data-status');` +
+      `btn.disabled=true;` +
+      `function send(lat,lng){` +
+      `fetch('/api/quick-reply/'+encodeURIComponent(tok),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({status:st,lat:lat,lng:lng})})` +
+      `.then(function(r){if(!r.ok)throw new Error(r.status);document.getElementById('msg').textContent='Thank you. Status updated.';})` +
+      `.catch(function(){btn.disabled=false;document.getElementById('msg').textContent='Failed to send. Please retry.';});}` +
+      `if(navigator.geolocation){navigator.geolocation.getCurrentPosition(function(p){send(p.coords.latitude,p.coords.longitude);},function(){send(null,null);},{timeout:4000});}else{send(null,null);}` +
+      `});});});`
+    );
+  });
+
   app.get('/r/:token', (req, res) => {
-    // Basic redirect or simple HTML page for the 1-Tap SMS
-    res.send(`
-      <!DOCTYPE html>
-      <html>
-      <head><meta name="viewport" content="width=device-width, initial-scale=1"></head>
-      <body>
-        <h2>1-Tap Reply</h2>
-        <button onclick="send('SAFE')">I'm Safe</button>
-        <button onclick="send('DISTRESS')">I Need Help</button>
-        <script>
-          function send(status) {
-            fetch('/api/quick-reply/${req.params.token}', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ status })
-            }).then(() => alert('Thank you. Status updated.'));
-          }
-        </script>
-      </body>
-      </html>
-    `);
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(req.params.token)) {
+      return res.status(400).send('Invalid token');
+    }
+    return res.type('html').send(
+      '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">' +
+      '<meta name="viewport" content="width=device-width,initial-scale=1">' +
+      '<title>Report Safe — 1-Tap Reply</title>' +
+      '<style>body{font-family:sans-serif;max-width:400px;margin:40px auto;padding:16px;text-align:center}button{display:block;width:100%;padding:16px;margin:12px 0;font-size:18px;font-weight:bold;color:#fff;border:0;border-radius:8px;cursor:pointer}.s{background:#10b981}.h{background:#f59e0b}.t{background:#ef4444}</style>' +
+      '</head><body><h2>1-Tap Reply</h2><p>Tap your current status:</p>' +
+      '<button class="s" data-status="SAFE">I am Safe</button>' +
+      '<button class="h" data-status="need_help">Need Help</button>' +
+      '<button class="t" data-status="trapped">Trapped / Injured</button>' +
+      '<p id="msg"></p>' +
+      '<script src="/r-client.js" defer></script></body></html>'
+    );
   });
 
   // 7. Serve the compiled Vue frontend in production.
@@ -214,9 +274,12 @@ async function bootstrap() {
   // 9b. PDPO data-retention purge job (no-op unless RETENTION_DAYS > 0)
   retentionService.startRetention();
 
-  // 9c. L2 TSP & Heatmap Engines
+  // 9c. L2 TSP, Heatmap, 2x2 Crisis Quadrant Classifier, Frontline Fusion & Phase 3 Spatiotemporal Predictor
   tspInferenceEngine.startEngine();
   heatmapEngine.startEngine();
+  crisisClassifier.startEngine(io);
+  frontlineFusionEngine.startEngine(io);
+  spatiotemporalPredictor.startEngine(io);
 
   // 10. Listen
   const PORT = Number(process.env.PORT) || 3001;
@@ -236,6 +299,9 @@ async function bootstrap() {
     retentionService.stopRetention?.();
     tspInferenceEngine.stopEngine?.();
     heatmapEngine.stopEngine?.();
+    crisisClassifier.stopEngine?.();
+    frontlineFusionEngine.stopEngine?.();
+    spatiotemporalPredictor.stopEngine?.();
     realtimeService.stopStatsTimer?.();
     server.close(() => logger.info('http_closed'));
     try { await closeDb(); } catch (err) { logger.error('pool_close_failed', { error: err.message }); }
@@ -260,4 +326,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { bootstrap };
+module.exports = { bootstrap, shouldAutoSeed, validateProductionEnv };

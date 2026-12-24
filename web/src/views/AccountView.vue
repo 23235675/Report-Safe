@@ -1,6 +1,6 @@
 <script setup>
 import { ref } from 'vue';
-import { registerUser, loginUser, setAuthSession, clearAuthToken } from '../api.js';
+import { registerUser, loginUser, requestOtp, deleteAccount, setAuthSession, clearAuthToken } from '../api.js';
 import { isValidHKID, normalizeHKID, normalizePhone } from '../hkid.js';
 import AppIcon from '../components/AppIcon.vue';
 import { genderIcon } from '../iconography.js';
@@ -15,6 +15,9 @@ function readSavedUser() {
 const savedUser  = ref(readSavedUser());
 const mode       = ref('login');
 const loginPhone = ref('');
+const otpCode    = ref('');
+const otpSent    = ref(false);
+const otpBusy    = ref(false);
 const form       = ref({ phone: '', name: '', gender: '', personal_id: '', email: '', privacy_consent: false });
 const loading    = ref(false);
 const error      = ref('');
@@ -45,14 +48,32 @@ function applySession(res) {
   window.dispatchEvent(new Event('rs-auth-changed'));
 }
 
+async function sendOtp(rawPhone) {
+  error.value = ''; success.value = '';
+  if (!rawPhone || rawPhone.length < 8) { error.value = t('account.errPhone'); return; }
+  otpBusy.value = true;
+  try {
+    const res = await requestOtp(normalizePhone(rawPhone));
+    otpSent.value = true;
+    success.value = res?.dev_code
+      ? `OTP sent (dev code: ${res.dev_code})`
+      : 'OTP verification code sent to your phone.';
+  } catch (e) {
+    error.value = e?.message || 'Failed to request OTP.';
+  } finally {
+    otpBusy.value = false;
+  }
+}
+
 async function login() {
   error.value = ''; success.value = '';
   if (loginPhone.value.length < 8) { error.value = t('account.errPhone'); return; }
   loading.value = true;
   try {
-    applySession(await loginUser(normalizePhone(loginPhone.value)));
+    applySession(await loginUser(normalizePhone(loginPhone.value), otpCode.value.trim() || null));
     success.value = t('account.signedIn');
   } catch (e) {
+    if (String(e?.message || '').toLowerCase().includes('otp')) otpSent.value = true;
     error.value = e?.status === 404
       ? t('account.noAccount')
       : (e.message || t('account.signInFailed'));
@@ -81,9 +102,11 @@ async function register() {
       email:           form.value.email || null,
       privacy_consent: form.value.privacy_consent,
       user_type:       'web',
+      ...(otpCode.value.trim() ? { otp_code: otpCode.value.trim() } : {}),
     }));
     success.value = t('account.created');
   } catch (e) {
+    if (String(e?.message || '').toLowerCase().includes('otp')) otpSent.value = true;
     error.value = e?.details?.[0]?.message || e.message;
   } finally {
     loading.value = false;
@@ -100,6 +123,22 @@ function logout() {
   mode.value = 'login';
   success.value = '';
   error.value = '';
+}
+
+async function handleDeleteAccount() {
+  if (!savedUser.value?.id) return;
+  if (!confirm('Permanently delete your account and scrub personal data (PDPO DPP6)? This cannot be undone.')) return;
+  loading.value = true;
+  error.value = '';
+  try {
+    await deleteAccount(savedUser.value.id);
+    logout();
+    success.value = 'Account deleted and personal data erased.';
+  } catch (e) {
+    error.value = e?.message || 'Failed to delete account.';
+  } finally {
+    loading.value = false;
+  }
 }
 
 function switchMode(m) { mode.value = m; error.value = ''; success.value = ''; }
@@ -124,6 +163,7 @@ function switchMode(m) { mode.value = m; error.value = ''; success.value = ''; }
         </div>
         <div class="ac-actions">
           <button @click="logout" class="btn btn-ghost" style="color: var(--need-help);"><AppIcon name="log-out" :size="14" /> {{ $t('account.signOut') }}</button>
+          <button @click="handleDeleteAccount" :disabled="loading" class="btn btn-ghost" style="color: #dc2626; border-color: #fecaca;">Delete Account</button>
         </div>
       </div>
       <div class="ac-profile">
@@ -152,7 +192,14 @@ function switchMode(m) { mode.value = m; error.value = ''; success.value = ''; }
           <div class="phone-row">
             <span class="phone-prefix">+852</span>
             <input :value="loginPhone" @input="onLoginPhoneInput" class="field-input font-mono phone-input" placeholder="98765432" inputmode="numeric" maxlength="8" autofocus />
+            <button type="button" :disabled="otpBusy || loginPhone.length < 8" class="btn btn-ghost" @click="sendOtp(loginPhone)">
+              {{ otpBusy ? '…' : 'OTP' }}
+            </button>
           </div>
+        </label>
+        <label v-if="otpSent" class="field">
+          <span class="field-lbl">SMS OTP Code</span>
+          <input v-model="otpCode" class="field-input font-mono" placeholder="6-digit code" inputmode="numeric" maxlength="6" />
         </label>
         <button type="submit" :disabled="loading" class="btn btn-primary btn-block">
           <AppIcon v-if="!loading" name="log-in" :size="16" /> {{ loading ? $t('account.signingIn') : $t('account.signIn') }}

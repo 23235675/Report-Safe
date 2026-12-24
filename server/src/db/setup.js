@@ -34,7 +34,12 @@ const COLLECTIONS = [
   'aed_locations',       // CFR: public AED registry (seed now, gov import later)
   'tsp_telemetry',
   'tsp_towers',
+  'tsp_inferred_states',
   'danger_grid_cache',
+  'system_settings',
+  'frontline_signals',
+  'trigger_candidates',
+  'crisis_snapshots',
 ];
 
 // L2: collections that were created + indexed but never read/written. Dropped on
@@ -85,6 +90,7 @@ async function setup() {
     { key: { name_lower: 1 }, name: 'idx_reports_name' },
     { key: { status: 1 }, name: 'idx_reports_status' },
     { key: { lat: 1, lng: 1 }, name: 'idx_reports_lat_lng' },
+    { key: { created_at: -1 }, name: 'idx_reports_created' },
     { key: { updated_at: 1 }, name: 'idx_reports_updated' },
     { key: { user_id: 1 }, name: 'idx_reports_user' },
     { key: { user_type: 1 }, name: 'idx_reports_user_type' },
@@ -225,7 +231,15 @@ async function setup() {
   // ── tsp_telemetry ──────────────────────────────────────────────
   await db.collection('tsp_telemetry').createIndexes([
     { key: { subscriber_token: 1, timestamp: -1 }, name: 'idx_tsp_telemetry_token_ts' },
-    { key: { tower_id: 1, timestamp: -1 }, name: 'idx_tsp_telemetry_tower_ts' }
+    { key: { tower_id: 1, timestamp: -1 }, name: 'idx_tsp_telemetry_tower_ts' },
+    { key: { timestamp: -1 }, name: 'idx_tsp_telemetry_ts' },
+  ]);
+
+  // ── tsp_inferred_states ────────────────────────────────────────
+  await db.collection('tsp_inferred_states').createIndexes([
+    { key: { subscriber_token: 1 }, name: 'idx_tsp_inferred_token', unique: true },
+    { key: { updated_at: -1 }, name: 'idx_tsp_inferred_updated' },
+    { key: { risk_score: -1 }, name: 'idx_tsp_inferred_risk' }, // admin/demo sort
   ]);
 
   // ── tsp_towers ───────────────────────────────────────────────
@@ -240,6 +254,58 @@ async function setup() {
     { key: { center_lat: 1, center_lng: 1 }, name: 'idx_danger_grid_center' },
     { key: { danger_score: -1 }, name: 'idx_danger_grid_score' }
   ]);
+  // Best-effort unique index on grid_id (hot 15s upsert key in heatmapEngine & dangerZones).
+  try {
+    await db.collection('danger_grid_cache').createIndex(
+      { grid_id: 1 },
+      { name: 'idx_danger_grid_id', unique: true }
+    );
+  } catch (err) {
+    console.warn('[db/setup] danger_grid_cache unique grid_id index skipped:', err.message);
+  }
+
+  // ── frontline_signals (Phase 2 — Cosmos-safe, no TTL index) ─────
+  // Expired signals are swept every 5m by retentionService.purgeExpiredSignals().
+  // idempotency_key is sparse unique: callers omitting it MUST omit the field
+  // (never store null) so unlimited non-idempotent signals can be inserted.
+  await db.collection('frontline_signals').createIndexes([
+    { key: { grid_id: 1, observed_at: -1 }, name: 'idx_frontline_signals_grid_obs' },
+    { key: { observed_at: -1 }, name: 'idx_frontline_signals_obs' },
+    { key: { expires_at: 1 }, name: 'idx_frontline_signals_expires' },
+    { key: { idempotency_key: 1 }, name: 'idx_frontline_signals_idemp', unique: true, sparse: true },
+    { key: { attached_disaster_id: 1, observed_at: -1 }, name: 'idx_frontline_signals_disaster_obs' },
+    { key: { attached_candidate_id: 1 }, name: 'idx_frontline_signals_candidate' },
+    { key: { lat: 1, lng: 1 }, name: 'idx_frontline_signals_lat_lng' },
+  ]);
+
+  // ── trigger_candidates (Phase 2 — Level 2/3 fusion candidates) ──
+  await db.collection('trigger_candidates').createIndexes([
+    { key: { status: 1, updated_at: -1 }, name: 'idx_trigger_candidates_status_updated' },
+    { key: { status: 1, created_at: -1 }, name: 'idx_trigger_candidates_status_created' },
+    { key: { created_at: -1 }, name: 'idx_trigger_candidates_created' },
+    { key: { updated_at: -1 }, name: 'idx_trigger_candidates_updated' },
+    { key: { center_grid_id: 1, status: 1 }, name: 'idx_trigger_candidates_grid_status' },
+  ]);
+
+  // ── crisis_snapshots (Phase 3A — Cosmos-safe, no TTL index) ────
+  // Periodic 3-minute snapshots per active disaster; swept by
+  // retentionService.purgeExpiredSnapshots() under leaderLock.
+  await db.collection('crisis_snapshots').createIndexes([
+    { key: { disaster_id: 1, captured_at: -1 }, name: 'idx_crisis_snapshots_disaster_ts' },
+    { key: { captured_at: 1 }, name: 'idx_crisis_snapshots_ts' },
+  ]);
+
+  // ── system_settings ─────────────────────────────────────────────
+  await db.collection('system_settings').updateOne(
+    { _id: 'disaster_auto_trigger' },
+    { $setOnInsert: { enabled: false, updated_at: Date.now() } },
+    { upsert: true }
+  );
+  await db.collection('system_settings').updateOne(
+    { _id: 'frontline_auto_trigger' },
+    { $setOnInsert: { enabled: false, updated_at: Date.now() } },
+    { upsert: true }
+  );
 
   console.log('[db/setup] MongoDB collections + indexes ready');
 }

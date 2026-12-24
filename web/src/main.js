@@ -3,7 +3,7 @@ import App from './App.vue';
 import router from './router/index.js';
 import i18n from './i18n/index.js';
 import { initAuth } from './api.js';
-import './assets/main.css';
+import './assets/eoc-tokens.css';
 
 // H3: restore the in-memory access token from the httpOnly refresh cookie before
 // mount (best-effort) so a reload keeps the user signed in without storing any

@@ -101,4 +101,121 @@ describe('Heatmap Engine (Alg B)', () => {
     expect(grid.length).toBe(1);
     expect(grid[0].danger_score).toBe(20);
   });
+
+  it('should preserve CLEARED tiles when updateHeatmap runs again with no newer reports', async () => {
+    const now = Date.now();
+    await collection('tsp_telemetry').insertOne({
+      subscriber_token: 'u_cleared',
+      lat: 22.6,
+      lng: 114.6,
+      tower_id: 't1',
+      timestamp: new Date(now - 5000).toISOString()
+    });
+    await collection('reports').insertOne({ user_id: 'u_cleared', status: 'need_help', created_at: now - 5000, updated_at: now - 5000 });
+
+    await tspInferenceEngine.computeStatuses();
+    await heatmapEngine.updateHeatmap();
+
+    const createdGrid = await collection('danger_grid_cache').findOne({ center_lat: { $gt: 22.55, $lt: 22.65 } });
+    expect(createdGrid.danger_score).toBe(10);
+
+    // Simulate rescuer clearance
+    await collection('danger_grid_cache').updateOne(
+      { grid_id: createdGrid.grid_id },
+      { $set: { status: 'CLEARED', danger_score: 0, cleared_at: new Date(Date.now() + 5000).toISOString() } }
+    );
+
+    await heatmapEngine.updateHeatmap();
+    const afterGrid = await collection('danger_grid_cache').findOne({ grid_id: createdGrid.grid_id });
+    expect(afterGrid.status).toBe('CLEARED');
+    expect(afterGrid.danger_score).toBe(0);
+  });
+
+  it('should include active App/1-Tap SMS reports without TSP telemetry in heatmap', async () => {
+    await collection('reports').insertOne({
+      _id: 'app-only-1',
+      id: 'app-only-1',
+      user_id: 'app-only-user',
+      status: 'need_help',
+      lat: 22.7,
+      lng: 114.7,
+      created_at: Date.now(),
+      updated_at: Date.now()
+    });
+
+    await heatmapEngine.updateHeatmap();
+    const grid = await collection('danger_grid_cache').findOne({ center_lat: { $gt: 22.65, $lt: 22.75 } });
+    expect(grid).not.toBeNull();
+    expect(grid.danger_score).toBe(10);
+  });
+
+  it('GAP-05: enforces danger_score >= 1 when C_distress > 0 even if many safe neighbors outweigh distress', async () => {
+    const now = Date.now();
+    const lat = 22.281;
+    const lng = 114.158;
+    const docs = [
+      { _id: 'gap05-distress-1', user_id: 'gap05-u-distress', status: 'need_help', lat, lng, created_at: now, updated_at: now },
+    ];
+    for (let i = 0; i < 10; i++) {
+      docs.push({
+        _id: `gap05-safe-${i}`,
+        user_id: `gap05-u-safe-${i}`,
+        status: 'safe',
+        lat,
+        lng,
+        created_at: now,
+        updated_at: now,
+      });
+    }
+    await collection('reports').insertMany(docs);
+
+    await heatmapEngine.updateHeatmap();
+    const grid = await collection('danger_grid_cache').findOne({
+      center_lat: { $gt: 22.275, $lt: 22.285 },
+      center_lng: { $gt: 114.153, $lt: 114.163 },
+    });
+    expect(grid).not.toBeNull();
+    expect(grid.counts.distress).toBe(1);
+    expect(grid.counts.safe).toBe(10);
+    expect(grid.danger_score).toBeGreaterThanOrEqual(1);
+  });
+
+  it('GAP-05: keeps danger_score === 0 when there is 0 distress and only safe or rescued reports', async () => {
+    const now = Date.now();
+    const lat1 = 22.315;
+    const lng1 = 114.171;
+    const safeDocs = Array.from({ length: 5 }, (_, i) => ({
+      _id: `gap05-only-safe-${i}`,
+      user_id: `gap05-only-safe-u-${i}`,
+      status: 'safe',
+      lat: lat1,
+      lng: lng1,
+      created_at: now,
+      updated_at: now,
+    }));
+
+    const lat2 = 22.345;
+    const lng2 = 114.191;
+    const clearedDocs = [
+      { _id: 'gap05-rescued-1', user_id: 'gap05-rescued-u', status: 'rescued', lat: lat2, lng: lng2, created_at: now, updated_at: now },
+      { _id: 'gap05-rescued-safe', user_id: 'gap05-rescued-safe-u', status: 'safe', lat: lat2, lng: lng2, created_at: now, updated_at: now },
+    ];
+    await collection('reports').insertMany([...safeDocs, ...clearedDocs]);
+
+    await heatmapEngine.updateHeatmap();
+
+    const safeGrid = await collection('danger_grid_cache').findOne({
+      center_lat: { $gt: 22.31, $lt: 22.32 },
+      center_lng: { $gt: 114.166, $lt: 114.176 },
+    });
+    expect(safeGrid).not.toBeNull();
+    expect(safeGrid.danger_score).toBe(0);
+
+    const clearedGrid = await collection('danger_grid_cache').findOne({
+      center_lat: { $gt: 22.34, $lt: 22.35 },
+      center_lng: { $gt: 114.186, $lt: 114.196 },
+    });
+    expect(clearedGrid).not.toBeNull();
+    expect(clearedGrid.danger_score).toBe(0);
+  });
 });

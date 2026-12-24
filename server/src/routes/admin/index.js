@@ -32,6 +32,7 @@ const adminReportsRouter   = require('./reports');
 const adminDisastersRouter = require('./disasters');
 const adminLinksRouter     = require('./links');
 const adminDevicesRouter   = require('./devices');
+const adminDemoRouter      = require('./demo');
 
 module.exports = function createAdminRouter() {
   const router = express.Router();
@@ -50,7 +51,7 @@ module.exports = function createAdminRouter() {
   });
 
   // Aggressive rate-limit on the login endpoint to deter brute-force.
-  const loginLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 10,
+  const loginLimiter = rateLimit({ prefix: 'admin-login', windowMs: 15 * 60 * 1000, max: 10,
     message: 'Too many admin login attempts — try again in 15 minutes.' });
 
   // ── POST /api/admin/login ─────────────────────────────────────────
@@ -97,6 +98,8 @@ module.exports = function createAdminRouter() {
     }
   });
 
+  router.use('/demo', adminDemoRouter());
+
   // All routes below require super_admin.
   router.use(requireSuperAdmin);
 
@@ -111,6 +114,9 @@ module.exports = function createAdminRouter() {
         uTotal, uSuper, uCit, uVol, uGov,
         rTotal, rSafe, rInj, rNeed, rMiss,
         dTotal, dActive, lTotal, lConf, lPend, devTotal, audTotal,
+        hkoSetting, frontlineSetting, pendingCand, recentSigs,
+        activeGrids, sheltersTotal, aedTotal, incidentsActive,
+        towersTotal, towersDown,
       ] = await Promise.all([
         users.countDocuments({}), users.countDocuments({ role: 'super_admin' }),
         users.countDocuments({ role: 'citizen' }), users.countDocuments({ role: 'volunteer' }),
@@ -123,6 +129,16 @@ module.exports = function createAdminRouter() {
         links.countDocuments({ status: 'pending' }),
         collection('device_push_tokens').countDocuments({}),
         collection('audit_logs').countDocuments({}),
+        collection('system_settings').findOne({ _id: 'disaster_auto_trigger' }),
+        collection('system_settings').findOne({ _id: 'frontline_auto_trigger' }),
+        collection('trigger_candidates').countDocuments({ status: 'PENDING_CONFIRM' }),
+        collection('frontline_signals').countDocuments({}),
+        collection('danger_grid_cache').countDocuments({ status: { $ne: 'CLEARED' } }),
+        collection('shelters').countDocuments({}),
+        collection('aed_locations').countDocuments({ active: { $ne: false } }),
+        collection('incidents').countDocuments({ status: 'active' }),
+        collection('tsp_towers').countDocuments({}),
+        collection('tsp_towers').countDocuments({ status: { $in: ['offline', 'down', 'degraded'] } }),
       ]);
       return res.json({
         ok: true,
@@ -133,11 +149,201 @@ module.exports = function createAdminRouter() {
           links:     { total: lTotal, confirmed: lConf, pending: lPend },
           devices:   { total: devTotal },
           audits:    { total: audTotal },
+          engines: {
+            hko_auto_trigger: Boolean(hkoSetting?.enabled),
+            frontline_auto_trigger: Boolean(frontlineSetting?.enabled),
+            pending_candidates: pendingCand,
+            recent_signals: recentSigs,
+          },
+          infrastructure: {
+            active_danger_grids: activeGrids,
+            shelters: sheltersTotal,
+            aed_locations: aedTotal,
+            incidents_active: incidentsActive,
+            tsp_towers_total: towersTotal,
+            tsp_towers_down: towersDown,
+          },
+          retention: {
+            retention_days: Number(process.env.RETENTION_DAYS) || 0,
+            snapshot_retention_hours: Number(process.env.SNAPSHOT_RETENTION_HOURS) || 168,
+            signal_ttl_min: Math.round((Number(process.env.FRONTLINE_SIGNAL_TTL_MS) || 3_600_000) / 60_000),
+          },
         },
       });
     } catch (err) {
       console.error('[admin/stats]', err);
       return res.status(500).json({ error: 'Failed to load stats' });
+    }
+  });
+
+  // ── GET /api/admin/settings/auto-trigger ──────────────────────────
+  router.get('/settings/auto-trigger', async (req, res) => {
+    try {
+      const doc = await collection('system_settings').findOne({ _id: 'disaster_auto_trigger' });
+      return res.json({
+        ok: true,
+        data: {
+          _id: 'disaster_auto_trigger',
+          enabled: Boolean(doc?.enabled),
+        },
+        meta: {
+          updated_at: doc?.updated_at ?? null,
+        },
+      });
+    } catch (err) {
+      console.error('[admin/settings/auto-trigger GET]', err);
+      return res.status(500).json({ error: 'Failed to load auto-trigger setting' });
+    }
+  });
+
+  // ── PATCH /api/admin/settings/auto-trigger ────────────────────────
+  router.patch('/settings/auto-trigger', async (req, res) => {
+    try {
+      const { enabled } = req.body;
+      if (typeof enabled !== 'boolean') {
+        return res.status(400).json({ error: 'enabled boolean is required' });
+      }
+
+      const now = Date.now();
+      await collection('system_settings').updateOne(
+        { _id: 'disaster_auto_trigger' },
+        { $set: { enabled, updated_at: now } },
+        { upsert: true }
+      );
+
+      await auditLog('update', 'system_settings', 'disaster_auto_trigger', `auto-trigger: ${enabled}`, null);
+      
+      return res.json({
+        ok: true,
+        data: {
+          _id: 'disaster_auto_trigger',
+          enabled
+        },
+        meta: {
+          updated_at: now
+        }
+      });
+    } catch (err) {
+      console.error('[admin/settings/auto-trigger PATCH]', err);
+      return res.status(500).json({ error: 'Failed to update auto-trigger setting' });
+    }
+  });
+
+  // ── GET /api/admin/settings/frontline-auto-trigger ────────────────
+  router.get('/settings/frontline-auto-trigger', async (_req, res) => {
+    try {
+      const doc = await collection('system_settings').findOne({ _id: 'frontline_auto_trigger' });
+      const enabled = Boolean(doc?.enabled);
+      return res.json({
+        ok: true,
+        data: { _id: 'frontline_auto_trigger', enabled },
+        meta: { updated_at: doc?.updated_at ?? null },
+      });
+    } catch (err) {
+      console.error('[admin/settings/frontline-auto-trigger GET]', err);
+      return res.status(500).json({ error: 'Failed to load frontline auto-trigger setting' });
+    }
+  });
+
+  // ── PATCH /api/admin/settings/frontline-auto-trigger ──────────────
+  router.patch('/settings/frontline-auto-trigger', async (req, res) => {
+    try {
+      const { enabled } = req.body;
+      if (typeof enabled !== 'boolean') {
+        return res.status(400).json({ error: 'enabled boolean is required' });
+      }
+      const now = Date.now();
+      await collection('system_settings').updateOne(
+        { _id: 'frontline_auto_trigger' },
+        { $set: { enabled, updated_at: now } },
+        { upsert: true }
+      );
+      await auditLog(
+        'update',
+        'system_settings',
+        'frontline_auto_trigger',
+        req.user?.name || req.user?.phone || req.user?.id || 'admin',
+        `frontline-auto-trigger: ${enabled}`
+      );
+      return res.json({
+        ok: true,
+        data: { _id: 'frontline_auto_trigger', enabled },
+        meta: { updated_at: now },
+      });
+    } catch (err) {
+      console.error('[admin/settings/frontline-auto-trigger PATCH]', err);
+      return res.status(500).json({ error: 'Failed to update frontline auto-trigger setting' });
+    }
+  });
+
+  // ── GET /api/admin/frontline — recent signals + trigger candidates ─
+  router.get('/frontline', async (_req, res) => {
+    try {
+      const [signals, candidates, setting] = await Promise.all([
+        collection('frontline_signals').find({}).sort({ observed_at: -1 }).limit(100).toArray(),
+        collection('trigger_candidates').find({}).sort({ updated_at: -1 }).limit(50).toArray(),
+        collection('system_settings').findOne({ _id: 'frontline_auto_trigger' }),
+      ]);
+      return res.json({
+        ok: true,
+        data: {
+          auto_trigger_enabled: setting ? Boolean(setting.enabled) : true,
+          signals: signals.map(mapId),
+          candidates: candidates.map(mapId),
+        },
+      });
+    } catch (err) {
+      console.error('[admin/frontline GET]', err);
+      return res.status(500).json({ error: 'Failed to load frontline signals' });
+    }
+  });
+
+  // ── GET /api/admin/incidents — CFR incidents + responder counts ────
+  router.get('/incidents', async (req, res) => {
+    try {
+      const status = blank(req.query.status);
+      const filter = status ? { status } : {};
+      const docs = await collection('incidents').find(filter).sort({ created_at: -1 }).limit(100).toArray();
+      const ids = docs.map((d) => d._id);
+      const responses = ids.length > 0
+        ? await collection('incident_responses').find({ incident_id: { $in: ids } }).limit(500).toArray()
+        : [];
+      const countsByInc = new Map();
+      for (const r of responses) {
+        const c = countsByInc.get(r.incident_id) || { total: 0, enroute: 0, onscene: 0 };
+        c.total += 1;
+        if (r.status === 'enroute') c.enroute += 1;
+        if (r.status === 'onscene') c.onscene += 1;
+        countsByInc.set(r.incident_id, c);
+      }
+      const rows = docs.map((d) => ({
+        ...mapId(d),
+        responder_counts: countsByInc.get(d._id) || { total: 0, enroute: 0, onscene: 0 },
+      }));
+      return res.json({ ok: true, data: rows });
+    } catch (err) {
+      console.error('[admin/incidents GET]', err);
+      return res.status(500).json({ error: 'Failed to load incidents' });
+    }
+  });
+
+  // ── GET /api/admin/tsp — TSP towers + inferred missing states ──────
+  router.get('/tsp', async (_req, res) => {
+    try {
+      const [towers, inferred] = await Promise.all([
+        collection('tsp_towers').find({}).sort({ tower_id: 1 }).limit(200).toArray(),
+        collection('tsp_inferred_states').find({}).sort({ risk_score: -1 }).limit(100).toArray(),
+      ]);
+      return res.json({
+        ok: true,
+        data: {
+          towers: towers.map(mapId),
+          inferred: inferred.map(mapId),
+        },
+      });
+    } catch (err) {
+      console.error('[admin/tsp GET]', err);
+      return res.status(500).json({ error: 'Failed to load TSP status' });
     }
   });
 

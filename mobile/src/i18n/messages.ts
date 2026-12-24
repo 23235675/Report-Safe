@@ -63,6 +63,7 @@ const en: Dict = {
 
   disasterType: {
     earthquake: 'Earthquake', typhoon: 'Typhoon', flood: 'Flood', fire: 'Fire', tsunami: 'Tsunami',
+    landslide: 'Landslide', landslip: 'Landslip',
   },
 
   shelterType: { shelter: 'Shelter', hospital: 'Hospital', clinic: 'Clinic', assembly: 'Assembly Point' },
@@ -71,7 +72,7 @@ const en: Dict = {
   visibility: {
     pendingLabel: 'Pending sync', pendingShort: 'Pending',
     syncedLabel: 'Synced', syncedShort: 'Synced',
-    coarseLabel: 'Public · ~1 km', coarseShort: 'Public ~1 km',
+    coarseLabel: 'Public · 500m circle', coarseShort: 'Public 500m',
     rescueLabel: 'Rescue-only · exact GPS', rescueShort: 'Rescue-only',
   },
 
@@ -104,6 +105,10 @@ const en: Dict = {
     cfrIncident: 'Emergency — responders needed',
     awayKm: '{n} km away',
     respond: 'Respond',
+    myStatusTitle: 'My Latest Status',
+    myStatusNone: 'No status submitted on this device yet.',
+    myStatusUpdate: 'Update',
+    myStatusRelayed: 'Relayed via Mesh',
   },
 
   report: {
@@ -141,8 +146,12 @@ const en: Dict = {
     notes: 'MEDICAL NOTES / SITUATION',
     hkidProxy: 'THEIR HKID (IF KNOWN)',
     hkidSelf: 'YOUR HKID *',
+    hkidOptionalEmergency: 'YOUR HKID (OPTIONAL IN EMERGENCY)',
     phoneProxy: 'THEIR PHONE (IF KNOWN)',
     phoneSelf: 'YOUR PHONE *',
+    phoneOptionalEmergency: 'YOUR PHONE (RECOMMENDED)',
+    floorLabel: 'FLOOR / LEVEL (OPTIONAL, HIGH-RISE RESCUE)',
+    floorPlaceholder: 'e.g. 14/F or G/F',
     phSubjectProxy: 'e.g. Wei Chen',
     phSubjectSelf: 'e.g. Mei Wong',
     phReporter: 'e.g. David Lin (brother)',
@@ -150,7 +159,7 @@ const en: Dict = {
     submitProxy: 'Submit Report for Someone Else',
     submitSelf: 'Submit My Report',
     whoCanSee: 'Who can see this report',
-    privacyText: 'Family & public search shows approximate location only (±1 km). Exact GPS and medical notes are visible to authorized rescue teams only.',
+    privacyText: 'Family & public search shows a 500m privacy circle only. Exact GPS and medical notes are visible to authorized rescue teams only.',
   },
 
   family: {
@@ -186,7 +195,7 @@ const en: Dict = {
     via: 'via {name}',
     familyMember: 'family',
     updateStatus: 'Update status',
-    privacyNote: 'Loved ones see only approximate location (±1 km) and status — never exact GPS or medical notes. Both people must confirm a link before any status is shared.',
+    privacyNote: 'Loved ones see only a 500m privacy circle and status — never exact GPS or medical notes. Both people must confirm a link before any status is shared.',
   },
 
   account: {
@@ -354,6 +363,64 @@ const en: Dict = {
     saved: 'Responder settings saved.',
     signInFirst: 'Sign in to become a responder.',
   },
+
+  posture: {
+    offlineTitle: 'Unstable network — Offline Outbox & Mesh relay active',
+    offlineBody: 'Your safety report will be saved locally, relayed via nearby devices, or sent automatically once signal returns. Keep SMS ready for 1-tap check-in links.',
+    calmTitle: 'No immediate life threat reported',
+    calmBody: 'Please confirm your status, check nearby shelters after reporting, and keep 999 lines free for injured people.',
+    optionalDetails: 'OPTIONAL LOCATION & SITUATION (1-TAP)',
+    floorPlaceholder: 'Floor (optional, e.g. 12/F, G/F)',
+    tagSmoke: 'Thick smoke',
+    tagFire: 'Open fire',
+    tagTrapped: 'Trapped',
+    tagInjured: 'Injured',
+    tagBreathing: 'Breathing difficulty',
+  },
+
+  bystander: {
+    cardTitle: 'Report a sudden hazard',
+    cardSub: 'Alert emergency command early (fire, smoke, collapse, flood, crash)',
+    modalTitle: 'Report Sudden Hazard',
+    modalSub: 'Select what you see nearby. Your report helps emergency teams monitor early warning signs.',
+    tagsLabel: 'HAZARD TYPE (SELECT AT LEAST ONE)',
+    tag_fire: 'Fire',
+    tag_smoke: 'Smoke',
+    tag_drowning: 'Drowning',
+    tag_collapse: 'Collapse',
+    tag_crash: 'Major crash',
+    tag_flood: 'Flooding',
+    tag_explosion: 'Explosion',
+    tag_hazmat: 'Hazmat / Leak',
+    noteLabel: 'BRIEF NOTE (OPTIONAL)',
+    notePlaceholder: 'e.g. Heavy smoke rising from 3/F shopfront',
+    pdpoReminder: 'Privacy reminder: Do NOT include names, phone numbers, or HKID.',
+    signInRequired: 'Please sign in first to submit a hazard report.',
+    goToAccount: 'Go to Account',
+    gpsRequired: 'Real GPS location is required to report a hazard. Please enable Location permission in Settings and try again.',
+    errSelectTag: 'Please select at least one hazard type.',
+    cooldownMsg: 'Please wait {s}s before sending another hazard report.',
+    sentOk: 'Hazard report sent to monitoring desk. Thank you.',
+    queuedOffline: 'Network unavailable — report saved and will auto-send within 10 minutes if signal returns.',
+    droppedErr: 'Could not submit hazard report. Please check your input.',
+    submitBtn: 'Send Hazard Report',
+  },
+
+  advisory: {
+    badge: 'PREEMPTIVE ADVISORY (+15 MIN)',
+    title: 'Area ahead may become affected soon',
+    body: 'Avoid moving {avoid}. Move {safe} or toward a nearby shelter.',
+    viewShelters: 'View Shelters',
+    dismiss: 'Dismiss',
+    dir_N: 'North (N)',
+    dir_NE: 'Northeast (NE)',
+    dir_E: 'East (E)',
+    dir_SE: 'Southeast (SE)',
+    dir_S: 'South (S)',
+    dir_SW: 'Southwest (SW)',
+    dir_W: 'West (W)',
+    dir_NW: 'Northwest (NW)',
+  },
 };
 
 const zh: Dict = {
@@ -405,6 +472,7 @@ const zh: Dict = {
 
   disasterType: {
     earthquake: '地震', typhoon: '颱風', flood: '水災', fire: '火災', tsunami: '海嘯',
+    landslide: '山泥傾瀉', landslip: '山泥傾瀉',
   },
 
   shelterType: { shelter: '避難所', hospital: '醫院', clinic: '診所', assembly: '社區中心' },
@@ -413,7 +481,7 @@ const zh: Dict = {
   visibility: {
     pendingLabel: '待同步', pendingShort: '待同步',
     syncedLabel: '已同步', syncedShort: '已同步',
-    coarseLabel: '公開 · 約 1 公里', coarseShort: '公開約 1 公里',
+    coarseLabel: '公開 · 500 米範圍圈', coarseShort: '公開 500 米',
     rescueLabel: '僅救援 · 精確定位', rescueShort: '僅救援',
   },
 
@@ -446,6 +514,10 @@ const zh: Dict = {
     cfrIncident: '緊急事故 — 需要應急人員',
     awayKm: '相距 {n} 公里',
     respond: '回應',
+    myStatusTitle: '我的最新狀態',
+    myStatusNone: '此裝置尚未提交過狀態報告。',
+    myStatusUpdate: '更新',
+    myStatusRelayed: '已透過 Mesh 中繼',
   },
 
   report: {
@@ -483,8 +555,12 @@ const zh: Dict = {
     notes: '醫療備註／情況',
     hkidProxy: '對方香港身份證（如已知）',
     hkidSelf: '您的香港身份證 *',
+    hkidOptionalEmergency: '您的香港身份證（緊急求救選填）',
     phoneProxy: '對方電話（如已知）',
     phoneSelf: '您的電話 *',
+    phoneOptionalEmergency: '您的電話（建議填寫）',
+    floorLabel: '樓層／位置（選填，用於高層救援）',
+    floorPlaceholder: '例如：14/F 或 G/F',
     phSubjectProxy: '例如：陳偉',
     phSubjectSelf: '例如：黃美',
     phReporter: '例如：林大衛（兄弟）',
@@ -492,7 +568,7 @@ const zh: Dict = {
     submitProxy: '代他人提交報告',
     submitSelf: '提交我的報告',
     whoCanSee: '誰可以看到此報告',
-    privacyText: '家人及公眾搜尋只顯示約略位置（±1 公里）。精確 GPS 及醫療備註只有獲授權的救援隊伍可見。',
+    privacyText: '家人及公眾搜尋只顯示 500 米私隱圓圈。精確 GPS 及醫療備註只有獲授權的救援隊伍可見。',
   },
 
   family: {
@@ -528,7 +604,7 @@ const zh: Dict = {
     via: '經 {name}',
     familyMember: '家人',
     updateStatus: '更新狀態',
-    privacyNote: '摯親只會看到約略位置（±1 公里）及狀態 — 絕不會看到精確 GPS 或醫療備註。雙方必須確認連結後才會分享任何狀態。',
+    privacyNote: '摯親只會看到 500 米私隱圓圈及狀態 — 絕不會看到精確 GPS 或醫療備註。雙方必須確認連結後才會分享任何狀態。',
   },
 
   account: {
@@ -695,6 +771,64 @@ const zh: Dict = {
     saving: '儲存中…',
     saved: '志願者設定已儲存。',
     signInFirst: '請登入以成為志願者。',
+  },
+
+  posture: {
+    offlineTitle: '網絡不穩 — 離線暫存與 Mesh 中繼已啟用',
+    offlineBody: '您的安全回報會先安全儲存在本機，並透過附近裝置中繼或在恢復連線後自動補送；亦可留意低頻寬一鍵短訊連結。',
+    calmTitle: '目前未見即時生命威脅',
+    calmBody: '請確認自身狀態、查看附近庇護中心，並將 999 留給傷者。',
+    optionalDetails: '選填樓層與現場狀況（一鍵快選）',
+    floorPlaceholder: '樓層（選填，例如 12/F、G/F）',
+    tagSmoke: '濃煙',
+    tagFire: '明火',
+    tagTrapped: '受困',
+    tagInjured: '受傷',
+    tagBreathing: '呼吸困難',
+  },
+
+  bystander: {
+    cardTitle: '舉報突發事故',
+    cardSub: '即時通報現場異常（火警、濃煙、倒塌、水浸、嚴重車禍）',
+    modalTitle: '舉報突發事故',
+    modalSub: '請選擇現場看到的危險情況，協助指揮台及早監察異常。',
+    tagsLabel: '危險類型（至少選一項）',
+    tag_fire: '火警',
+    tag_smoke: '濃煙',
+    tag_drowning: '遇溺',
+    tag_collapse: '倒塌',
+    tag_crash: '嚴重車禍',
+    tag_flood: '水浸',
+    tag_explosion: '爆炸',
+    tag_hazmat: '危險品洩漏',
+    noteLabel: '簡短備註（選填）',
+    notePlaceholder: '例如：商場三樓冒出大量濃煙',
+    pdpoReminder: '私隱提示：請勿填寫姓名、電話號碼或身份證號碼。',
+    signInRequired: '請先登入帳戶，再提交突發事故舉報。',
+    goToAccount: '前往帳戶登入',
+    gpsRequired: '舉報突發事故需要真實定位。請於系統設定開啟定位權限後再試。',
+    errSelectTag: '請至少選擇一項危險類型。',
+    cooldownMsg: '為免重複通報，請於 {s} 秒後再提交。',
+    sentOk: '已通報監察台，感謝您的協助。',
+    queuedOffline: '目前無網絡 — 已暫存本機，若 10 分鐘內恢復連線將自動補送。',
+    droppedErr: '提交失敗，請檢查內容後重試。',
+    submitBtn: '送出舉報',
+  },
+
+  advisory: {
+    badge: '預防性疏散建議（未來 15 分鐘）',
+    title: '您附近區域稍後可能受波及',
+    body: '請避免前往{avoid}方向，建議向{safe}方向或附近庇護中心移動。',
+    viewShelters: '前往庇護中心',
+    dismiss: '暫時關閉',
+    dir_N: '北',
+    dir_NE: '東北',
+    dir_E: '東',
+    dir_SE: '東南',
+    dir_S: '南',
+    dir_SW: '西南',
+    dir_W: '西',
+    dir_NW: '西北',
   },
 };
 

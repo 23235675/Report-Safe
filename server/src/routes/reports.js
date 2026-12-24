@@ -2,12 +2,14 @@
 
 const express = require('express');
 const { ReportSchema, RescueQuerySchema, ReportSearchQuerySchema, BatchRelaySchema } = require('../lib/zodSchemas');
+const { normalizeStatus } = require('../lib/reportStatus');
 const { verifySignature } = require('../lib/cryptoHelper');
 const { authGuard, authenticate } = require('../lib/authGuard');
 const { rateLimit } = require('../lib/rateLimit');
 const { collection } = require('../db/mongo');
 const reportStore = require('../services/reportStore');
 const realtimeService = require('../services/realtimeService');
+const { updateHeatmap } = require('../services/heatmapEngine');
 
 /**
  * Web is proxy-only (A6): a web report carries no browser location. Resolve the
@@ -67,6 +69,7 @@ module.exports = function createReportsRouter(io) {
   // egress IP don't throttle each other during a real surge. Higher ceiling
   // because a disaster legitimately produces many reports per user device.
   const ingestLimiter = rateLimit({
+    prefix: 'report-ingest',
     windowMs: 60 * 1000,
     max: Number(process.env.REPORT_RATE_LIMIT_PER_MIN) || 600,
     keyFn: (req) => req.auth?.userId || `gov:${req.ip}`,
@@ -145,12 +148,11 @@ module.exports = function createReportsRouter(io) {
       }
       const result = await reportStore.upsertReport(data);
 
-      // Web proxy reports are excluded from public stats (getStats excludeWeb=true)
-      // and must never trigger disaster alerts — only mobile reports count toward
-      // affected-person totals and realtime broadcasts.
-      if (data.user_type !== 'web') {
-        await realtimeService.broadcastStats(io);
-      }
+      // Recompute 250m danger heatmap immediately and broadcast live update.
+      // broadcastStats() itself enforces excludeWeb=true for official public counts,
+      // while still notifying /gov and /status clients to sync immediately.
+      await updateHeatmap().catch(() => {});
+      await realtimeService.broadcastStats(io);
 
       return res.status(201).json({ ok: true, data: { id: result.id } });
     } catch (err) {
@@ -184,10 +186,13 @@ module.exports = function createReportsRouter(io) {
 
         validReports.push({
           id: item.originalPayload.reportId,
-          status: item.originalPayload.status.toLowerCase(),
+          status: normalizeStatus(item.originalPayload.status, { fallback: 'need_help' }),
           lat: item.originalPayload.lat,
           lng: item.originalPayload.lng,
+          floor: item.originalPayload.floor ?? null,
+          medical_notes: item.originalPayload.medical_notes ?? null,
           user_type: 'mobile',
+          source: 'mesh',
           relay_count: 1,
           name: 'Unknown via Mesh', // Requires a name
           reported_by: 'self',
@@ -199,6 +204,9 @@ module.exports = function createReportsRouter(io) {
         await reportStore.upsertReport(data);
       }
 
+      if (validReports.length > 0) {
+        await updateHeatmap().catch(() => {});
+      }
       await realtimeService.broadcastStats(io);
       return res.status(201).json({ ok: true, data: { processed: validReports.length, total: reports.length } });
     } catch (err) {

@@ -1,5 +1,5 @@
 import * as SQLite from 'expo-sqlite';
-import type { PendingReport } from '../api/apiClient';
+import type { PendingReport, BystanderSignalPayload } from '../api/apiClient';
 
 /**
  * Local durable outbox backed by Expo SQLite.
@@ -23,6 +23,18 @@ export interface OutboxRow {
  *  under it — a pending (undelivered) report is never dropped. */
 const MAX_ROWS = 200;
 
+/** Bystander signals expire after 10 minutes so stale offline taps never pollute
+ *  the live 3-minute frontline fusion window (FR-9.3 / NFR-SEC-07). */
+export const SIGNAL_OUTBOX_TTL_MS = 10 * 60 * 1000;
+
+export interface SignalOutboxRow {
+  id: string;
+  payload: BystanderSignalPayload;
+  status: 'pending' | 'sent';
+  created_at: number;
+  expires_at: number;
+}
+
 let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
 
 async function getDb(): Promise<SQLite.SQLiteDatabase> {
@@ -44,6 +56,13 @@ async function getDb(): Promise<SQLite.SQLiteDatabase> {
           status TEXT DEFAULT 'pending',
           from_peer_id TEXT,
           created_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS signal_outbox (
+          id TEXT PRIMARY KEY,
+          payload TEXT NOT NULL,
+          status TEXT DEFAULT 'pending',
+          created_at INTEGER NOT NULL,
+          expires_at INTEGER NOT NULL
         );
       `);
       return db;
@@ -235,6 +254,71 @@ export async function getAll(): Promise<OutboxRow[]> {
   }
 }
 
+/**
+ * Enqueue a bystander hazard signal with a strict 10-minute expiry TTL (FR-9.3).
+ */
+export async function enqueueSignal(
+  payload: BystanderSignalPayload,
+  nowMs: number = Date.now(),
+): Promise<void> {
+  try {
+    const db = await getDb();
+    const expiresAt = nowMs + SIGNAL_OUTBOX_TTL_MS;
+    await db.runAsync(
+      `INSERT OR IGNORE INTO signal_outbox (id, payload, status, created_at, expires_at)
+       VALUES (?, ?, 'pending', ?, ?)`,
+      [payload.idempotency_key, JSON.stringify(payload), nowMs, expiresAt],
+    );
+  } catch (err) {
+    console.error('[outboxDb.enqueueSignal] failed:', err);
+    throw err;
+  }
+}
+
+/**
+ * Purge expired signals and return remaining pending signals in FIFO order.
+ */
+export async function getPendingSignals(nowMs: number = Date.now()): Promise<SignalOutboxRow[]> {
+  try {
+    const db = await getDb();
+    await db.runAsync(`DELETE FROM signal_outbox WHERE status = 'pending' AND expires_at <= ?`, [nowMs]);
+    const rows = await db.getAllAsync<{
+      id: string; payload: string; status: 'pending' | 'sent'; created_at: number; expires_at: number;
+    }>(
+      `SELECT * FROM signal_outbox WHERE status = 'pending' AND expires_at > ? ORDER BY created_at ASC`,
+      [nowMs],
+    );
+    return rows.map((r) => ({
+      id: r.id,
+      payload: JSON.parse(r.payload) as BystanderSignalPayload,
+      status: r.status,
+      created_at: r.created_at,
+      expires_at: r.expires_at,
+    }));
+  } catch (err) {
+    console.error('[outboxDb.getPendingSignals] failed:', err);
+    return [];
+  }
+}
+
+export async function markSignalSent(id: string): Promise<void> {
+  try {
+    const db = await getDb();
+    await db.runAsync(`UPDATE signal_outbox SET status = 'sent' WHERE id = ?`, [id]);
+  } catch (err) {
+    console.error('[outboxDb.markSignalSent] failed:', err);
+  }
+}
+
+export async function markSignalDropped(id: string): Promise<void> {
+  try {
+    const db = await getDb();
+    await db.runAsync(`DELETE FROM signal_outbox WHERE id = ?`, [id]);
+  } catch (err) {
+    console.error('[outboxDb.markSignalDropped] failed:', err);
+  }
+}
+
 export const outboxDb = {
   enqueue,
   getPending,
@@ -245,4 +329,8 @@ export const outboxDb = {
   enqueueMeshRelay,
   getPendingMeshRelays,
   markMeshRelaysSent,
+  enqueueSignal,
+  getPendingSignals,
+  markSignalSent,
+  markSignalDropped,
 };

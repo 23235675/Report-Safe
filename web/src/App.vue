@@ -11,8 +11,10 @@ const { isConnected } = useSocket();
 
 // Admin console and Gov EOC dashboard are fully separate interfaces — no
 // citizen chrome, reachable only by URL.
-const isGovRoute   = computed(() => route.path === '/gov');
-const isAdminRoute = computed(() => route.path === '/admin');
+const isGovRoute        = computed(() => route.path === '/gov');
+const isAdminRoute      = computed(() => route.path === '/admin');
+const isQuickReplyRoute = computed(() => route.name === 'quick-reply' || route.path.startsWith('/r/'));
+const isDemoRoute       = computed(() => route.path === '/demo');
 
 const todayLabel = new Date().toLocaleDateString();
 
@@ -37,7 +39,7 @@ function signOut() {
   <!-- Admin console and Gov EOC dashboard: standalone full-screen interfaces,
        no app chrome, reachable only by typing the URL directly — never linked
        from the citizen nav. Each gates itself behind its own login. -->
-  <RouterView v-if="isAdminRoute || isGovRoute" />
+  <RouterView v-if="isAdminRoute || isGovRoute || isQuickReplyRoute || isDemoRoute" />
 
   <!-- Citizen shell: dark-teal clinical layout — white top connection bar,
        a teal horizontal tab strip (primary nav), a left sidebar (brand +

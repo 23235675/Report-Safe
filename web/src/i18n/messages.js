@@ -90,6 +90,8 @@ export const messages = {
       flood: 'Flood',
       fire: 'Fire',
       tsunami: 'Tsunami',
+      landslide: 'Landslide',
+      landslip: 'Landslip',
     },
 
     shelterType: {
@@ -104,6 +106,7 @@ export const messages = {
       volunteer: 'Volunteer',
       citizen: 'Citizen',
       gov: 'gov',
+      had: 'HK Gov (HAD)',
     },
 
     visibility: {
@@ -113,9 +116,9 @@ export const messages = {
       syncedLabel: 'Synced',
       syncedShort: 'Synced',
       syncedDetail: 'Delivered to the server and shared with family.',
-      coarseLabel: 'Public · ~1 km',
-      coarseShort: 'Public ~1 km',
-      coarseDetail: 'Public & family see an approximate location only (±1 km). Medical notes hidden.',
+      coarseLabel: 'Public · 500m zone',
+      coarseShort: 'Public 500m',
+      coarseDetail: 'Public & family see a 500m privacy circle only. Medical notes hidden.',
       rescueLabel: 'Rescue-only · exact GPS',
       rescueShort: 'Rescue-only',
       rescueDetail: 'Exact GPS and medical notes are visible to authorised rescue teams only.',
@@ -161,6 +164,10 @@ export const messages = {
       shelters: 'Shelters',
       noActive: 'No active disasters',
       noActiveSub: 'Stay prepared. You can still report your status or find a family member.',
+      findFamilyTitle: 'Check on a family member',
+      findFamilySub: 'Search by name to see their latest safety status (500m privacy zone only).',
+      findFamilyPlaceholder: 'Enter full or partial name…',
+      statsScopeNote: 'Official mobile & zone reports (excludes web proxy reports)',
     },
 
     report: {
@@ -200,12 +207,18 @@ export const messages = {
       hkidHint: '(if known — helps rescue teams confirm identity)',
       phoneLabel: 'Their phone number',
       phoneHint: '(if known)',
+      floorLabel: 'Floor / Level (optional)',
+      floorHint: 'Used for high-rise 2.5D rescue triage',
+      floorPlaceholder: 'e.g. 12/F, G/F',
+      disasterLabel: 'Active Disaster (optional)',
+      disasterHint: 'Fallback reference if subject has no prior GPS report',
+      disasterAuto: '— Use prior known location —',
       sectionWho: 'Who you are reporting for',
       sectionSituation: 'Their situation',
       submitting: 'Submitting…',
       submitReport: 'Submit This Report',
       whoCanSee: 'Who can see this report',
-      privacyNote: 'Family & public search shows approximate location only (±1 km). Exact GPS and medical notes are visible to authorised rescue teams only.',
+      privacyNote: 'Family & public search shows a 500m privacy circle only. Exact GPS and medical notes are visible to authorised rescue teams only.',
     },
 
     statusView: {
@@ -231,6 +244,7 @@ export const messages = {
       genderFemale: 'Female',
       showAll: 'Show all',
       filteredBy: 'Showing: {label}',
+      scopeNote: 'Official mobile & zone reports (excludes web proxy reports) — matches Home totals.',
     },
 
     about: {
@@ -340,7 +354,7 @@ export const messages = {
       via: 'via {name}',
       familyMember: 'family member',
       updateStatus: 'Update Status',
-      privacyNote: 'Loved ones see only approximate location (±1 km) and status — never exact GPS or medical notes. Both people must confirm a link before any status is shared.',
+      privacyNote: 'Loved ones see only a 500m privacy circle and status — never exact GPS or medical notes. Both people must confirm a link before any status is shared.',
     },
 
     shelters: {
@@ -413,6 +427,10 @@ export const messages = {
       description: 'Description',
       phSafeDesc: 'Anything useful — entrance, shelter type, hazards…',
       submitting: 'Submitting…',
+      hadOfficialNote: 'Includes HK Home Affairs Dept. (HAD) official shelters',
+      hadLive: 'Live HAD feed',
+      hadCache: 'Cached HAD feed',
+      hadFallback: 'Offline HAD snapshot',
     },
   },
 
@@ -495,6 +513,8 @@ export const messages = {
       flood: '水災',
       fire: '火災',
       tsunami: '海嘯',
+      landslide: '山泥傾瀉',
+      landslip: '山泥傾瀉',
     },
 
     shelterType: {
@@ -509,6 +529,7 @@ export const messages = {
       volunteer: '志願者',
       citizen: '市民',
       gov: '政府',
+      had: '香港民政事務總署 (HAD)',
     },
 
     visibility: {
@@ -518,9 +539,9 @@ export const messages = {
       syncedLabel: '已同步',
       syncedShort: '已同步',
       syncedDetail: '已送達伺服器並與家人分享。',
-      coarseLabel: '公開 · 約 1 公里',
-      coarseShort: '公開約 1 公里',
-      coarseDetail: '公眾及家人只看到約略位置（±1 公里）。醫療備註隱藏。',
+      coarseLabel: '公開 · 500 米私隱圓圈',
+      coarseShort: '公開 500 米',
+      coarseDetail: '公眾及家人只看到 500 米私隱圓圈。醫療備註隱藏。',
       rescueLabel: '僅救援 · 精確定位',
       rescueShort: '僅救援',
       rescueDetail: '精確 GPS 及醫療備註只有獲授權的救援隊伍可見。',
@@ -566,6 +587,10 @@ export const messages = {
       shelters: '避難所',
       noActive: '沒有進行中的災害',
       noActiveSub: '保持戒備。您仍可回報狀態或尋找家人。',
+      findFamilyTitle: '查詢家人或親友狀態',
+      findFamilySub: '輸入姓名即可查看最新平安狀態（僅顯示 500 米私隱範圍）。',
+      findFamilyPlaceholder: '輸入全名或部分姓名…',
+      statsScopeNote: '官方現場及手機端回報統計（不含網頁代報）',
     },
 
     report: {
@@ -605,12 +630,18 @@ export const messages = {
       hkidHint: '（如已知 — 有助救援隊伍確認身份）',
       phoneLabel: '他們的電話號碼',
       phoneHint: '（如已知）',
+      floorLabel: '樓層／位置（選填）',
+      floorHint: '用於高層建築 2.5D 救援定位',
+      floorPlaceholder: '例如：12/F、G/F',
+      disasterLabel: '關聯災害（選填）',
+      disasterHint: '若對象沒有手機定位紀錄，將用作參考座標',
+      disasterAuto: '— 自動使用已知位置 —',
       sectionWho: '報告對象',
       sectionSituation: '他們的情況',
       submitting: '提交中…',
       submitReport: '提交此報告',
       whoCanSee: '誰可以看到此報告',
-      privacyNote: '家人及公眾搜尋只顯示約略位置（±1 公里）。精確 GPS 及醫療備註只有獲授權的救援隊伍可見。',
+      privacyNote: '家人及公眾搜尋只顯示 500 米私隱圓圈。精確 GPS 及醫療備註只有獲授權的救援隊伍可見。',
     },
 
     statusView: {
@@ -636,6 +667,7 @@ export const messages = {
       genderFemale: '女',
       showAll: '顯示全部',
       filteredBy: '顯示：{label}',
+      scopeNote: '官方現場及手機端回報統計（不含網頁代報），與首頁總數口徑一致。',
     },
 
     about: {
@@ -745,7 +777,7 @@ export const messages = {
       via: '經 {name}',
       familyMember: '家人',
       updateStatus: '更新狀態',
-      privacyNote: '摯親只會看到約略位置（±1 公里）及狀態 — 絕不會看到精確 GPS 或醫療備註。雙方必須確認連結後才會分享任何狀態。',
+      privacyNote: '摯親只會看到 500 米私隱圓圈及狀態 — 絕不會看到精確 GPS 或醫療備註。雙方必須確認連結後才會分享任何狀態。',
     },
 
     shelters: {
@@ -818,6 +850,10 @@ export const messages = {
       description: '描述',
       phSafeDesc: '任何有用資訊 — 入口、庇護類型、危險…',
       submitting: '提交中…',
+      hadOfficialNote: '已同步香港民政事務總署（HAD）官方臨時庇護中心',
+      hadLive: 'HAD 即時數據',
+      hadCache: 'HAD 快取數據',
+      hadFallback: 'HAD 離線快照',
     },
   },
 };

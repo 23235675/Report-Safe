@@ -1,12 +1,12 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue';
 import { useRoute } from 'vue-router';
-import { submitReport } from '../api.js';
+import { submitReport, getDisasters } from '../api.js';
 import { useOutbox } from '../composables/useOutbox.js';
 import { isValidHKID, normalizeHKID } from '../hkid.js';
 import AppIcon from '../components/AppIcon.vue';
 import VisibilityChip from '../components/VisibilityChip.vue';
-import { t } from '../i18n/index.js';
+import { t, disasterTypeLabel } from '../i18n/index.js';
 
 const route = useRoute();
 
@@ -20,6 +20,9 @@ const status       = ref(initStatus);
 const medicalNotes = ref('');
 const phone        = ref('');
 const personalId   = ref('');
+const floor        = ref('');
+const disasterId   = ref(route.query.disaster_id || '');
+const disasters    = ref([]);
 const submitting   = ref(false);
 const message      = ref(null);
 const success      = ref(false);
@@ -45,6 +48,8 @@ function resetForm() {
   medicalNotes.value = '';
   phone.value        = '';
   personalId.value   = '';
+  floor.value        = '';
+  disasterId.value   = disasters.value[0]?.id || '';
   message.value      = null;
 }
 
@@ -77,6 +82,8 @@ async function onSubmit() {
       medical_notes: showNotes.value ? medicalNotes.value.trim() || null : null,
       phone:         phone.value.trim() || null,
       personal_id:   personalId.value.trim() ? normalizeHKID(personalId.value) : null,
+      ...(floor.value.trim() ? { floor: floor.value.trim() } : {}),
+      disaster_id:   disasterId.value || null,
       created_at:    Date.now(),
       reported_by:   'family',
       reporter_name: reporterName.value.trim(),
@@ -93,7 +100,10 @@ async function onSubmit() {
       resetForm();
     } catch (err) {
       const status = err?.status;
-      if (status === 400 || status === 422) {
+      if (status === 401) {
+        markSent(id);
+        message.value = { type: 'error', text: err?.message || 'Please sign in on the Account page first before submitting a report.' };
+      } else if (status === 400 || status === 422) {
         markSent(id);
         message.value = { type: 'error', text: err?.message || t('report.errRejected') };
       } else {
@@ -107,7 +117,15 @@ async function onSubmit() {
   }
 }
 
-onMounted(async () => { try { await retryAll(); } catch {} });
+onMounted(async () => {
+  try { await retryAll(); } catch {}
+  try {
+    const res = await getDisasters();
+    const list = (res?.disasters || []).filter((d) => d.active !== false);
+    disasters.value = list;
+    if (!disasterId.value && list.length > 0) disasterId.value = list[0].id;
+  } catch { /* ignore when offline */ }
+});
 </script>
 
 <template>
@@ -169,7 +187,7 @@ onMounted(async () => { try { await retryAll(); } catch {} });
         <div class="field-block">
           <label class="resp-question" for="phone">
             {{ $t('report.phoneLabel') }}
-            <span class="resp-question-hint">({{ $t('report.phoneHint') }})</span>
+            <span class="resp-question-hint">{{ $t('report.phoneHint') }}</span>
           </label>
           <div class="input-field-wrapper">
             <input id="phone" v-model="phone" type="tel" class="input-text-clinical" placeholder="+852 ..." autocomplete="tel" />
@@ -179,11 +197,36 @@ onMounted(async () => { try { await retryAll(); } catch {} });
         <div class="field-block">
           <label class="resp-question" for="personal-id">
             {{ $t('report.hkidLabel') }}
-            <span class="resp-question-hint">({{ $t('report.hkidHint') }})</span>
+            <span class="resp-question-hint">{{ $t('report.hkidHint') }}</span>
           </label>
           <div class="input-field-wrapper">
             <input id="personal-id" v-model="personalId" type="text" class="input-text-clinical" placeholder="A123456(7)" autocomplete="off" style="text-transform: uppercase;" />
-            <span class="field-icon-indicator">☰</span>
+            <span class="field-icon-indicator"><AppIcon name="shield-checkmark" :size="14" /></span>
+          </div>
+        </div>
+
+        <div class="field-block">
+          <label class="resp-question" for="floor-input">
+            {{ $t('report.floorLabel') }}
+            <span class="resp-question-hint">{{ $t('report.floorHint') }}</span>
+          </label>
+          <div class="input-field-wrapper">
+            <input id="floor-input" v-model="floor" type="text" class="input-text-clinical" :placeholder="$t('report.floorPlaceholder')" autocomplete="off" />
+          </div>
+        </div>
+
+        <div class="field-block">
+          <label class="resp-question" for="disaster-select">
+            {{ $t('report.disasterLabel') }}
+            <span class="resp-question-hint">{{ $t('report.disasterHint') }}</span>
+          </label>
+          <div class="input-field-wrapper">
+            <select id="disaster-select" v-model="disasterId" class="input-text-clinical">
+              <option value="">{{ $t('report.disasterAuto') }}</option>
+              <option v-for="d in disasters" :key="d.id" :value="d.id">
+                {{ disasterTypeLabel(d.type) }} — {{ d.description || d.title || d.name || d.id }}
+              </option>
+            </select>
           </div>
         </div>
 
@@ -255,14 +298,14 @@ onMounted(async () => { try { await retryAll(); } catch {} });
   box-shadow: 0 4px 10px rgba(0, 0, 0, 0.04);
 }
 
-/* Master Color System */
+/* Unified Public Pine tokens from main.css */
 .resp-shell {
-  --resp-teal-header:   #2a706d;
-  --resp-teal-accent:   #0f766e;
-  --resp-teal-action:   #034e4b;
-  --resp-accent-dim:    #f2f8f7;
-  --resp-accent-border: #99cbc8;
-  --resp-accent-text:   #044e4b;
+  --resp-teal-header:   var(--gov-blue);
+  --resp-teal-accent:   var(--gov-blue);
+  --resp-teal-action:   var(--accent-hover);
+  --resp-accent-dim:    var(--gov-blue-dim);
+  --resp-accent-border: var(--gov-blue-border);
+  --resp-accent-text:   var(--gov-blue-text);
 }
 
 /* Typography Headings Layout */

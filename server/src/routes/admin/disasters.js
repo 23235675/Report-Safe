@@ -5,6 +5,8 @@ const crypto  = require('crypto');
 const { collection } = require('../../db/mongo');
 const { unwrap } = require('../../lib/mongoMap');
 const { blank, mapId, auditLog, actorLabel } = require('./shared');
+const realtimeService = require('../../services/realtimeService');
+const spatiotemporalPredictor = require('../../services/spatiotemporalPredictor');
 
 // Mounted at /api/admin/disasters by index.js (after requireSuperAdmin).
 module.exports = function adminDisastersRouter() {
@@ -71,11 +73,25 @@ module.exports = function adminDisastersRouter() {
       if (active !== undefined && active !== null) set.active = active;
       const endedVal = blank(ended_at);         if (endedVal !== null) set.ended_at = endedVal;
 
+      const prev = await collection('disasters').findOne(
+        { _id: req.params.id },
+        { projection: { active: 1 } }
+      );
+      if (!prev) return res.status(404).json({ error: 'Disaster not found' });
+
+      if (prev.active === true && set.active === false && set.ended_at == null) {
+        set.ended_at = Date.now();
+      }
+
       const result = await collection('disasters').findOneAndUpdate(
         { _id: req.params.id }, { $set: set }, { returnDocument: 'after' }
       );
       const doc = unwrap(result);
       if (!doc) return res.status(404).json({ error: 'Disaster not found' });
+      if (prev.active === true && doc.active === false) {
+        spatiotemporalPredictor.invalidatePublicAdvisoriesCache();
+        realtimeService.broadcastDisasterDeactivated(req.app?.get?.('io'), req.params.id);
+      }
       await auditLog('update', 'disasters', req.params.id, actorLabel(req), { type, active });
       return res.json({ ok: true, data: mapId(doc) });
     } catch (err) {

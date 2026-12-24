@@ -2,8 +2,10 @@
 
 const crypto = require('crypto');
 const { collection } = require('../db/mongo');
-const { haversineKm } = require('../lib/geo');
+const { haversineKm, getGridCell } = require('../lib/geo');
+const { DISTRESS_STATUSES, LEGACY_CLEARANCE_ALIASES, RESOLVED_STATUSES } = require('../lib/reportStatus');
 const { escapeRegex } = require('../lib/mongoMap');
+const { parseFloorNum } = require('../lib/zodSchemas');
 
 /**
  * Triage priority tier for rescue sorting (0 = most urgent).
@@ -156,6 +158,13 @@ async function upsertReport(report) {
       return { id, inserted: false };
     }
 
+    const floorStr = report.floor != null && String(report.floor).trim() !== ''
+      ? String(report.floor).trim()
+      : null;
+    const floorNum = report.floor_num !== undefined && report.floor_num !== null
+      ? Number(report.floor_num)
+      : parseFloorNum(floorStr);
+
     // New report: insert the full document.
     const doc = {
       _id: id,
@@ -164,6 +173,8 @@ async function upsertReport(report) {
       status: report.status,
       lat: report.lat,
       lng: report.lng,
+      floor: floorStr,
+      floor_num: Number.isFinite(floorNum) ? floorNum : null,
       medical_notes: report.medical_notes ?? null,
       severity: report.severity ?? null,
       phone: report.phone ?? null,
@@ -175,8 +186,10 @@ async function upsertReport(report) {
       reported_by: report.reported_by ?? null,
       reporter_name: report.reporter_name ?? null,
       user_type: report.user_type ?? 'mobile',
+      source: report.source ?? (report.user_type === 'web' ? 'web-proxy' : 'app'),
       user_id: report.user_id ?? null,
       reported_for_user_id: report.reported_for_user_id ?? null,
+      location_precision: report.location_precision ?? null,
     };
     try {
       await reports.insertOne(doc);
@@ -240,7 +253,7 @@ async function searchByName(queryStr, { limit = 100, offset = 0 } = {}) {
     // Latest report per matched user (their own, or one filed for them).
     const reports = await collection('reports')
       .find({ $or: [{ user_id: { $in: userIds } }, { reported_for_user_id: { $in: userIds } }] })
-      .project({ user_id: 1, reported_for_user_id: 1, status: 1, lat: 1, lng: 1, updated_at: 1, reported_by: 1, reporter_name: 1 })
+      .project({ _id: 1, user_id: 1, reported_for_user_id: 1, status: 1, lat: 1, lng: 1, updated_at: 1, reported_by: 1, reporter_name: 1 })
       .sort({ updated_at: -1 })
       .toArray();
 
@@ -250,9 +263,28 @@ async function searchByName(queryStr, { limit = 100, offset = 0 } = {}) {
         if (uid && idSet.has(uid) && !latest.has(uid)) latest.set(uid, r);
       }
     }
+    
+    const crypto = require('crypto');
+    function applyPrivacyJitter(reportId, lat, lng) {
+      if (lat == null || lng == null) return { fuzzy_lat: null, fuzzy_lng: null, fuzzy_radius_m: 250 };
+      const hash = crypto.createHash('sha256').update(String(reportId)).digest('hex');
+      const distFrac = parseInt(hash.substring(0, 8), 16) / 0xffffffff;
+      const d = distFrac * 200; 
+      const angleFrac = parseInt(hash.substring(8, 16), 16) / 0xffffffff;
+      const theta = angleFrac * 2 * Math.PI;
+      const dx = d * Math.cos(theta);
+      const dy = d * Math.sin(theta);
+      const dLat = dy / 111111;
+      const dLng = dx / (111111 * Math.cos(lat * Math.PI / 180));
+      return { fuzzy_lat: lat + dLat, fuzzy_lng: lng + dLng, fuzzy_radius_m: 250 };
+    }
 
     const rows = users.map((u) => {
       const r = latest.get(u._id) || null;
+      let fuzzy = { fuzzy_lat: null, fuzzy_lng: null, fuzzy_radius_m: 250 };
+      if (r && r.lat != null && r.lng != null) {
+        fuzzy = applyPrivacyJitter(r._id, r.lat, r.lng);
+      }
       return {
         id:            u._id,
         name:          u.name,
@@ -260,8 +292,9 @@ async function searchByName(queryStr, { limit = 100, offset = 0 } = {}) {
         status:        r ? (r.status || null) : null,   // null = registered but no report yet
         phone_masked:  maskPhone(u.phone),
         updated_at:    r && r.updated_at != null ? Number(r.updated_at) : null,
-        coarse_lat:    r && r.lat != null ? coarsen(r.lat) : null,
-        coarse_lng:    r && r.lng != null ? coarsen(r.lng) : null,
+        fuzzy_lat:     fuzzy.fuzzy_lat,
+        fuzzy_lng:     fuzzy.fuzzy_lng,
+        fuzzy_radius_m: fuzzy.fuzzy_radius_m,
         reported_by:   r ? (r.reported_by   || null) : null,
         reporter_name: r ? (r.reporter_name || null) : null,
       };
@@ -295,48 +328,51 @@ async function listPeople({ limit = 50, offset = 0, status = null } = {}) {
     // ponytail: scan cap on latest-reports, matches the bound used by getRescueView.
     const reports = await collection('reports')
       .find({})
-      .project({ user_id: 1, reported_for_user_id: 1, status: 1, updated_at: 1 })
+      .project({ _id: 1, name: 1, phone: 1, user_id: 1, reported_for_user_id: 1, status: 1, updated_at: 1, source: 1, floor: 1 })
       .sort({ updated_at: -1 })
       .limit(GEO_SCAN_CAP)
       .toArray();
 
+    // Deduplicate newest-first by linked user id (or report _id for Mesh/SMS/unlinked reports)
     const latest = new Map();
     for (const r of reports) {
-      const uid = r.reported_for_user_id || r.user_id;
-      if (uid && !latest.has(uid)) latest.set(uid, r);
+      const uid = r.reported_for_user_id || r.user_id || null;
+      const key = uid || r._id;
+      if (key && !latest.has(key)) latest.set(key, { key, uid, report: r });
     }
 
     // Optional filter: only people whose latest status matches (drives the
     // Status Overview dashcard click-through).
-    const allIds = statusFilter
-      ? [...latest.keys()].filter((uid) => (latest.get(uid).status || null) === statusFilter)
-      : [...latest.keys()];
-    const pageIds = allIds.slice(off, off + lim);
-    if (pageIds.length === 0) return { rows: [], total: allIds.length };
+    const allEntries = statusFilter
+      ? [...latest.values()].filter((e) => (e.report.status || null) === statusFilter)
+      : [...latest.values()];
+    const pageEntries = allEntries.slice(off, off + lim);
+    if (pageEntries.length === 0) return { rows: [], total: allEntries.length };
 
-    const users = await collection('users')
-      .find({ _id: { $in: pageIds } })
-      .project({ _id: 1, name: 1, phone: 1, gender: 1 })
-      .toArray();
+    const userIds = pageEntries.map((e) => e.uid).filter(Boolean);
+    const users = userIds.length
+      ? await collection('users')
+          .find({ _id: { $in: userIds } })
+          .project({ _id: 1, name: 1, phone: 1, gender: 1 })
+          .toArray()
+      : [];
     const userMap = new Map(users.map((u) => [u._id, u]));
 
-    const rows = pageIds
-      .map((uid) => {
-        const u = userMap.get(uid);
-        if (!u) return null;
-        const r = latest.get(uid);
-        return {
-          id: uid,
-          name: u.name,
-          phone_masked: maskPhone(u.phone),
-          gender: u.gender || null,
-          status: r.status || null,
-          updated_at: r.updated_at != null ? Number(r.updated_at) : null,
-        };
-      })
-      .filter(Boolean);
+    const rows = pageEntries.map(({ key, uid, report: r }) => {
+      const u = uid ? userMap.get(uid) : null;
+      return {
+        id: key,
+        name: u?.name || r.name || 'Anonymous',
+        phone_masked: maskPhone(u?.phone || r.phone),
+        gender: u?.gender || null,
+        status: r.status || null,
+        updated_at: r.updated_at != null ? Number(r.updated_at) : null,
+        source: r.source || 'app',
+        floor: r.floor || null,
+      };
+    });
 
-    return { rows, total: allIds.length };
+    return { rows, total: allEntries.length };
   } catch (err) {
     console.error('[reportStore.listPeople] failed:', err);
     throw err;
@@ -357,20 +393,38 @@ function maskPhone(phone) {
  * A lat/lng bounding box (index-friendly) prefilters rows before the exact
  * haversine distance check, so this no longer scans the whole collection.
  */
-async function getRescueView(lat, lng, radiusKm, { limit = 500, offset = 0 } = {}) {
+async function getRescueView(lat, lng, radiusKm, { limit = 500, offset = 0, scanCap = GEO_SCAN_CAP } = {}) {
   try {
     const lim = Math.min(Math.max(Number(limit) || 500, 1), 1000);
     const off = Math.max(Number(offset) || 0, 0);
+    const cap = Math.min(Math.max(1, Number(scanCap) || GEO_SCAN_CAP), GEO_SCAN_CAP);
     const bb = boundingBox(lat, lng, radiusKm);
+    const geoFilter = {
+      lat: { $gte: bb.latMin, $lte: bb.latMax },
+      lng: { $gte: bb.lngMin, $lte: bb.lngMax },
+    };
+    const priorityStatuses = [...DISTRESS_STATUSES, ...LEGACY_CLEARANCE_ALIASES];
 
-    // Bound the scan (C2). Newest-first on the indexed updated_at so, if the cap
-    // is hit, it's the most recently-active reports that survive — then the exact
-    // haversine + priority sort below re-orders the survivors for triage.
-    const candidates = await collection('reports')
-      .find({ lat: { $gte: bb.latMin, $lte: bb.latMax }, lng: { $gte: bb.lngMin, $lte: bb.lngMax } })
+    // Bound the scan (C2) while prioritizing P1/P2 distress reports (GAP-14) so a
+    // surge of fresh safe check-ins cannot evict older trapped victims from the cap.
+    const distressCursor = collection('reports')
+      .find({ ...geoFilter, status: { $in: priorityStatuses } })
       .sort({ updated_at: -1 })
-      .limit(GEO_SCAN_CAP)
-      .toArray();
+      .limit(GEO_SCAN_CAP);
+    const distressDocs = cap < GEO_SCAN_CAP
+      ? await distressCursor.limit(cap).toArray()
+      : await distressCursor.toArray();
+
+    let candidates = distressDocs;
+    const remaining = cap - distressDocs.length;
+    if (remaining > 0) {
+      const nonDistressDocs = await collection('reports')
+        .find({ ...geoFilter, status: { $nin: priorityStatuses } })
+        .sort({ updated_at: -1 })
+        .limit(remaining)
+        .toArray();
+      candidates = [...distressDocs, ...nonDistressDocs];
+    }
 
     const within = [];
     for (const doc of candidates) {
@@ -550,17 +604,60 @@ async function getShelters(lat, lng, radiusKm) {
 async function eraseUserData(userId) {
   try {
     const now = Date.now();
-    // Phase 1a — scrub PII from the user's reports (rows kept for aggregate counts).
-    const scrub = await collection('reports').updateMany(
-      { $or: [{ user_id: userId }, { reported_for_user_id: userId }] },
+    const baseScrubFields = {
+      name: 'Erased', name_lower: 'erased', phone: null, personal_id: null,
+      medical_notes: null, reporter_name: null,
+      user_id: null, reported_for_user_id: null, updated_at: now,
+    };
+
+    // Phase 1a — two-tier PDPO Section 59 erasure split:
+    // 1. Unresolved active reports keep exact lat/lng and floor/floor_num for emergency rescue.
+    const activeScrub = await collection('reports').updateMany(
       {
-        $set: {
-          name: 'Erased', name_lower: 'erased', phone: null, personal_id: null,
-          medical_notes: null, reporter_name: null,
-          user_id: null, reported_for_user_id: null, updated_at: now,
-        },
-      }
+        $or: [{ user_id: userId }, { reported_for_user_id: userId }],
+        status: { $nin: RESOLVED_STATUSES },
+      },
+      { $set: baseScrubFields }
     );
+
+    // 2. Resolved/closed reports (safe/rescued/deceased) additionally strip floor/floor_num
+    // and coarsen numeric lat/lng to the 250m grid center (shared geo.getGridCell) to
+    // prevent apartment-level re-identification in HK high-rise buildings.
+    const resolvedDocs = await collection('reports')
+      .find(
+        {
+          $or: [{ user_id: userId }, { reported_for_user_id: userId }],
+          status: { $in: RESOLVED_STATUSES },
+        },
+        { projection: { _id: 1, lat: 1, lng: 1 } }
+      )
+      .toArray();
+
+    let resolvedModified = 0;
+    if (resolvedDocs.length > 0) {
+      const ops = resolvedDocs.map((doc) => {
+        const setFields = {
+          ...baseScrubFields,
+          floor: null,
+          floor_num: null,
+        };
+        if (typeof doc.lat === 'number' && Number.isFinite(doc.lat) && typeof doc.lng === 'number' && Number.isFinite(doc.lng)) {
+          const cell = getGridCell(doc.lat, doc.lng);
+          setFields.lat = cell.cLat;
+          setFields.lng = cell.cLng;
+        }
+        return {
+          updateOne: {
+            filter: { _id: doc._id },
+            update: { $set: setFields },
+          },
+        };
+      });
+      const bulkRes = await collection('reports').bulkWrite(ops, { ordered: false });
+      resolvedModified = bulkRes.modifiedCount || 0;
+    }
+
+    const totalReportsScrubbed = activeScrub.modifiedCount + resolvedModified;
 
     // Phase 1b — scrub PII from the USER doc IN PLACE and tombstone it FIRST, so
     // a crash after this point can never leave PII behind (M1) — only a PII-free
@@ -580,11 +677,11 @@ async function eraseUserData(userId) {
       { returnDocument: 'after' }
     );
     const existed = marked && marked.value !== undefined ? marked.value : marked;
-    if (!existed) return { deleted: 0, reportsScrubbed: scrub.modifiedCount };
+    if (!existed) return { deleted: 0, reportsScrubbed: totalReportsScrubbed };
 
     // Phase 2 — cascade deletes (idempotent) then drop the tombstone.
     await finalizePendingErasures(userId);
-    return { deleted: 1, reportsScrubbed: scrub.modifiedCount };
+    return { deleted: 1, reportsScrubbed: totalReportsScrubbed };
   } catch (err) {
     console.error('[reportStore.eraseUserData] failed:', err);
     throw err;

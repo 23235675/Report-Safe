@@ -4,9 +4,7 @@ import { getStats, getPeople } from '../api.js';
 import { useSocket } from '../socket.js';
 import AppIcon from '../components/AppIcon.vue';
 import { t } from '../i18n/index.js';
-// Status colours come from the shared vivid palette so the Status Overview
-// matches the Gov console and Admin panel exactly.
-import { STATUS_COLOR_VIVID } from '../iconography.js';
+import { statusColor as publicStatusColor } from '../iconography.js';
 
 const CATEGORY_CONFIGS = [
   { key: 'safe',               icon: 'checkmark-circle' },
@@ -35,7 +33,7 @@ const error     = ref(false);
 const activeStatus = ref(null);
 
 function statusLabel(status) { return status ? t(`status.${status}`) : '—'; }
-function statusColor(status) { return STATUS_COLOR_VIVID[status] || 'var(--text-lo)'; }
+function statusColor(status) { return publicStatusColor(status) || 'var(--text-lo)'; }
 function genderLabel(g) {
   if (g === 'male') return t('statusView.genderMale');
   if (g === 'female') return t('statusView.genderFemale');
@@ -55,9 +53,34 @@ function clearStatus() {
   load();
 }
 
-const { onStatsUpdate } = useSocket();
+const { onStatsUpdate, onDisasterAlert, onDisasterDeactivated } = useSocket();
 let offStats = null;
+let offAlert = null;
+let offDeactivated = null;
+let peopleRefreshTimer = null;
 let lastUpdatedBySocket = 0; // 用於防範 API 覆蓋最新 WebSocket 數據的標記
+
+function relativeTime(ts) {
+  if (!ts) return '—';
+  const m = Math.round((Date.now() - ts) / 60000);
+  if (m < 1) return 'just now';
+  if (m < 60) return `${m}m ago`;
+  const h = Math.round(m / 60);
+  return h < 24 ? `${h}h ago` : `${Math.round(h / 24)}d ago`;
+}
+
+async function refreshPeopleSilent() {
+  try {
+    const p = await getPeople({ limit: PEOPLE_PAGE, offset: peopleOffset.value, status: activeStatus.value });
+    people.value = p.people || [];
+    peopleTotal.value = p.total || 0;
+  } catch { /* ignore background refresh errors */ }
+}
+
+function schedulePeopleRefresh() {
+  if (peopleRefreshTimer) clearTimeout(peopleRefreshTimer);
+  peopleRefreshTimer = setTimeout(refreshPeopleSilent, 350);
+}
 
 const pct = (n) => stats.value.total ? Math.round((n / stats.value.total) * 100) : 0;
 
@@ -65,7 +88,7 @@ const pct = (n) => stats.value.total ? Math.round((n / stats.value.total) * 100)
 const categories = computed(() =>
   CATEGORY_CONFIGS.map(cfg => ({
     ...cfg,
-    color: STATUS_COLOR_VIVID[cfg.key] || 'var(--text-lo)',
+    color: publicStatusColor(cfg.key) || 'var(--text-lo)',
     label: t(`status.${cfg.key}`),
     val: stats.value[cfg.key] || 0
   }))
@@ -76,7 +99,7 @@ async function load() {
   error.value   = false;
   const requestTime = Date.now();
   try {
-    const [r, p] = await Promise.all([getStats(), getPeople({ limit: PEOPLE_PAGE, offset: peopleOffset.value, status: activeStatus.value })]);
+    const [r, p] = await Promise.all([getStats({ excludeWeb: true }), getPeople({ limit: PEOPLE_PAGE, offset: peopleOffset.value, status: activeStatus.value })]);
 
     // 只有在 API 回傳比最後一次 WebSocket 更新還要新，或者還沒收到 WebSocket 時才寫入統計
     if (requestTime > lastUpdatedBySocket) {
@@ -99,11 +122,17 @@ onMounted(() => {
   offStats = onStatsUpdate((s) => {
     lastUpdatedBySocket = Date.now(); // 記錄 WebSocket 更新的時間節點
     stats.value = s;
+    schedulePeopleRefresh();
   });
+  offAlert = onDisasterAlert(() => load());
+  offDeactivated = onDisasterDeactivated(() => load());
 });
 
 onUnmounted(() => {
+  if (peopleRefreshTimer) clearTimeout(peopleRefreshTimer);
   if (offStats) offStats();
+  if (offAlert) offAlert();
+  if (offDeactivated) offDeactivated();
 });
 </script>
 
@@ -115,6 +144,7 @@ onUnmounted(() => {
         <div>
           <h1 class="sv-title">{{ $t('statusView.title') }}</h1>
           <p class="sv-sub">{{ $t('statusView.subtitle') }}</p>
+          <p class="sv-scope-note">{{ $t('statusView.scopeNote') }}</p>
         </div>
         <button class="btn-secondary btn-sm" @click="load" :disabled="loading">
           <AppIcon name="refresh" :size="14" />
@@ -224,14 +254,16 @@ onUnmounted(() => {
               <th>{{ $t('statusView.colPhone') }}</th>
               <th>{{ $t('statusView.colGender') }}</th>
               <th>{{ $t('statusView.colStatus') }}</th>
+              <th>Updated</th>
             </tr>
           </thead>
           <tbody>
             <tr v-for="p in people" :key="p.id">
-              <td class="pt-name">{{ p.name }}</td>
+              <td class="pt-name">{{ p.name }}<span v-if="p.floor" class="pt-floor"> · {{ p.floor }}</span></td>
               <td class="pt-phone font-mono">{{ p.phone_masked || '—' }}</td>
               <td class="pt-gender">{{ genderLabel(p.gender) }}</td>
               <td><span class="pt-status" :style="{ color: statusColor(p.status) }">{{ statusLabel(p.status) }}</span></td>
+              <td class="pt-updated font-mono">{{ relativeTime(p.updated_at) }}</td>
             </tr>
           </tbody>
         </table>
@@ -254,6 +286,7 @@ onUnmounted(() => {
 .sv-title-row  { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--sp-4); flex-wrap: wrap; }
 .sv-title      { font-size: 22px; font-weight: 700; color: var(--text-hi); margin: 0 0 4px; }
 .sv-sub        { font-size: 13px; color: var(--text-lo); margin: 0; }
+.sv-scope-note { font-size: 11.5px; color: var(--text-lo); margin: 4px 0 0; }
 
 .callout-row  { display: flex; gap: var(--sp-4); flex-wrap: wrap; }
 .callout-card {
@@ -300,8 +333,10 @@ onUnmounted(() => {
 .people-table th { padding: 8px 12px; text-align: left; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-lo); border-bottom: 1px solid var(--border-line); }
 .people-table td { padding: 8px 12px; border-bottom: 1px solid var(--border-line); }
 .pt-name   { font-weight: 600; color: var(--text-hi); }
+.pt-floor  { font-size: 11px; font-weight: 600; color: var(--text-lo); }
 .pt-phone  { color: var(--text-md); }
 .pt-gender { color: var(--text-md); }
+.pt-updated { font-size: 11.5px; color: var(--text-lo); white-space: nowrap; }
 .people-filter { font-size: 12px; font-weight: 700; margin-left: auto; }
 .section-hd .btn-sm { margin-left: var(--sp-2); }
 .pt-status { font-weight: 700; }

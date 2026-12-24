@@ -72,4 +72,23 @@ describe('Quick Reply API', () => {
     expect(reports[0].status).toBe('need_help');
     expect(reports[0].medical_notes).toBe('stuck in debris');
   });
+
+  it('should accept lowercase statuses with null lat/lng and return 400 on invalid input', async () => {
+    const res = await fetch(`${base}/api/quick-reply/lowerToken1`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'trapped', lat: null, lng: null })
+    });
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.ok).toBe(true);
+    expect(body.data.status).toBe('need_help');
+
+    const bad = await fetch(`${base}/api/quick-reply/lowerToken1`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'INVALID_STATUS' })
+    });
+    expect(bad.status).toBe(400);
+  });
 });

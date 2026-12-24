@@ -19,6 +19,7 @@ import DisasterModeScreen from './src/screens/DisasterModeScreen';
 import IncidentResponseScreen from './src/screens/IncidentResponseScreen';
 import { connectivityWatcher } from './src/services/connectivityWatcher';
 import { notificationService } from './src/services/notificationService';
+import { initMeshListener } from './src/services/syncService';
 import { DisasterModeProvider, useDisasterMode } from './src/context/DisasterModeContext';
 import { LanguageProvider, useTranslation } from './src/i18n';
 import LangToggle from './src/components/LangToggle';
@@ -48,6 +49,7 @@ const TAB_ICONS: Record<string, { on: keyof typeof Ionicons.glyphMap; off: keyof
 export default function App(): React.JSX.Element {
   useEffect(() => {
     connectivityWatcher.startWatching();
+    initMeshListener();
     // Set up local disaster notifications (handler + Android channel + permission).
     notificationService.configure();
     notificationService.requestPermissions();

@@ -30,12 +30,13 @@ function getRedisClient() { return _redisClient; }
 
 // ── Redis-backed limiter ────────────────────────────────────────────────────
 
-function createRedisRateLimiter({ windowMs = 60_000, max = 60, keyFn, message, failClosed = false } = {}) {
+function createRedisRateLimiter({ windowMs = 60_000, max = 60, keyFn, message, failClosed = false, prefix = 'default' } = {}) {
   return async function redisRateLimiter(req, res, next) {
     const client = _redisClient;
     if (!client) return next(); // single-instance / Redis not configured — no limiting
 
-    const key = `rl:${String((keyFn ? keyFn(req) : req.ip) || 'unknown')}:${Math.floor(Date.now() / windowMs)}`;
+    const idPart = String((keyFn ? keyFn(req) : req.ip) || 'unknown');
+    const key = `rl:${prefix}:${idPart}:${Math.floor(Date.now() / windowMs)}`;
     try {
       const count = await client.incr(key);
       if (count === 1) {

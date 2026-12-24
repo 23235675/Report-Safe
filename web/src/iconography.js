@@ -184,9 +184,9 @@ export const VISIBILITY = {
     colorVar: 'var(--safe)', dimVar: 'var(--safe-dim)', borderVar: 'var(--safe-border)',
   },
   coarse: {
-    key: 'coarse', icon: 'globe-outline', label: 'Public · ~1 km', short: 'Public ~1 km',
-    detail: 'Public & family see an approximate location only (±1 km). Medical notes hidden.',
-    colorVar: 'var(--missing)', dimVar: 'var(--missing-dim)', borderVar: 'var(--missing-border)',
+    key: 'coarse', icon: 'globe-outline', label: 'Public · 500m privacy circle', short: 'Public 500m',
+    detail: 'Public & family see a 500m privacy circle only. Medical notes hidden.',
+    colorVar: 'var(--privacy-coarse)', dimVar: 'var(--privacy-coarse-dim)', borderVar: 'var(--privacy-coarse-border)',
   },
   rescue: {
     key: 'rescue', icon: 'lock-closed', label: 'Rescue-only · exact GPS', short: 'Rescue-only',

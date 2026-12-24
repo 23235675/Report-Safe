@@ -89,6 +89,18 @@ describe('ReportSchema with identity fields', () => {
     expect(ReportSchema.safeParse({ ...base, user_type: 'web' }).data.user_type).toBe('web');
     expect(ReportSchema.safeParse(base).data.user_type).toBeUndefined(); // store defaults to 'mobile'
   });
+
+  it('accepts floor: null for optional proxy floor field', () => {
+    const r = ReportSchema.safeParse({
+      name: 'Test',
+      status: 'injured',
+      floor: null,
+      user_type: 'web',
+      reported_by: 'family',
+    });
+    expect(r.success).toBe(true);
+    expect(r.data.floor).toBeNull();
+  });
 });
 
 describe('UserRegisterSchema — registration requires phone + name + HKID + consent', () => {

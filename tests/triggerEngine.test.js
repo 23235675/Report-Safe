@@ -23,6 +23,42 @@ afterAll(async () => {
   await closeDb();
 });
 
+describe('triggerEngine.checkFeeds HKO parsing', () => {
+  it('fetches and triggers from HKO warnsum and qem', async () => {
+    // Enable disaster auto-trigger in settings
+    await collection('system_settings').updateOne(
+      { _id: 'disaster_auto_trigger' },
+      { $set: { enabled: true } },
+      { upsert: true }
+    );
+
+    global.fetch = vi.fn().mockImplementation((url) => {
+      if (url.includes('warnsum')) {
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ WRAINB: true }) // Black rainstorm
+        });
+      }
+      if (url.includes('qem')) {
+        return Promise.resolve({
+          ok: true,
+          text: () => Promise.resolve(JSON.stringify({ mag: "6.5", lat: "22.3", lon: "114.17" }))
+        });
+      }
+      return Promise.reject(new Error('Unknown URL'));
+    });
+
+    vi.spyOn(realtimeService, 'broadcastDisasterAlert').mockImplementation(() => {});
+
+    await triggerEngine.checkFeeds(fakeIo);
+
+    const disasters = await collection('disasters').find({}).toArray();
+    expect(disasters.length).toBeGreaterThanOrEqual(1);
+    expect(disasters.some(d => d.type === 'flood')).toBe(true);
+    expect(disasters.some(d => d.type === 'earthquake')).toBe(true);
+  });
+});
+
 describe('triggerEngine.shouldTrigger thresholds', () => {
   it('magnitude 5.9 earthquake does NOT trigger', () => {
     expect(

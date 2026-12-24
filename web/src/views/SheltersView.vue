@@ -1,11 +1,11 @@
 <script setup>
 import { ref, computed, watch } from 'vue';
 import { useRoute } from 'vue-router';
-import { getShelters, createShelter, updateShelter, deleteShelter, getDisasters, getUserToken, getCurrentUser, createSafePlace, listPendingSafePlaces, moderateSafePlace } from '../api.js';
+import { getShelters, createShelter, updateShelter, deleteShelter, getDisasters, getUserToken, getCurrentUser, createSafePlace, listPendingSafePlaces, moderateSafePlace, fetchHkOfficialShelters } from '../api.js';
 import { GOV_TOKEN_KEY } from '../router/index.js';
 import AppIcon from '../components/AppIcon.vue';
 import { shelterIcon } from '../iconography.js';
-import { t, shelterTypeLabel, sourceLabel, disasterTypeLabel } from '../i18n/index.js';
+import { t, locale, shelterTypeLabel, sourceLabel, disasterTypeLabel } from '../i18n/index.js';
 
 const route    = useRoute();
 const govToken = ref(sessionStorage.getItem(GOV_TOKEN_KEY) || '');
@@ -16,9 +16,9 @@ const isGov    = computed(() => !!govToken.value);
 // token if present, else the user's own access token.
 const currentUser = ref(getCurrentUser());
 const userRole    = computed(() => currentUser.value?.role || null);
-const isVolunteer = computed(() => ['volunteer', 'government'].includes(userRole.value));
-/** Who can create/edit/delete shelters: gov-token holders OR volunteer/gov users. */
-const canManage   = computed(() => isGov.value || isVolunteer.value);
+const isVolunteer = computed(() => ['volunteer', 'government', 'super_admin'].includes(userRole.value));
+/** Who can create/edit/delete shelters: logged-in volunteer/gov/super_admin OR gov-token holders without a citizen session. */
+const canManage   = computed(() => isVolunteer.value || (isGov.value && !currentUser.value));
 /** Token sent on shelter writes. */
 const token       = computed(() => govToken.value || getUserToken() || '');
 /** Any logged-in user (incl. citizens) can SUGGEST a safe place. */
@@ -89,6 +89,8 @@ async function saveSafePlace() {
 }
 
 const shelters   = ref([]);
+const hadShelters = ref([]);
+const hadStatus  = ref(null); // 'live' | 'cache' | 'fallback' | null
 const disasters  = ref([]);
 const loading    = ref(false);
 const error      = ref('');
@@ -105,11 +107,52 @@ const showCapModal = ref(false);
 const capTarget    = ref(null);
 const capValue     = ref('');
 
+const hadNormalized = computed(() =>
+  hadShelters.value.map((item, idx) => {
+    const p = item?.properties || item || {};
+    const coords = Array.isArray(item?.geometry?.coordinates) ? item.geometry.coordinates : [p.lng ?? null, p.lat ?? null];
+    const isZh = locale.value === 'zh';
+    const name = isZh
+      ? (p.name || p.name_tc || p.name_en || `HAD Shelter #${idx + 1}`)
+      : (p.name_en || p.name || p.name_tc || `HAD Shelter #${idx + 1}`);
+    const address = p.address || p.address_tc || p.address_en || p.district || '';
+    return {
+      id: `had:${p.id || idx}`,
+      name,
+      address,
+      type: p.type || 'shelter',
+      source: 'had',
+      lat: coords[1],
+      lng: coords[0],
+      capacity: p.capacity || null,
+      current_count: null,
+      phone: p.phone || null,
+      hours_open: p.hours_open || 'HAD Official',
+      disaster_id: null,
+      _isHad: true,
+    };
+  })
+);
+
 const filtered = computed(() => {
-  let list = shelters.value;
-  if (filterSource.value) list = list.filter((s) => s.source === filterSource.value);
-  if (filterDisaster.value) list = list.filter((s) => s.disaster_id === filterDisaster.value);
-  return list;
+  let dbList = shelters.value;
+  if (filterSource.value && filterSource.value !== 'had') {
+    dbList = dbList.filter((s) => s.source === filterSource.value);
+  } else if (filterSource.value === 'had') {
+    dbList = [];
+  }
+  if (filterDisaster.value) {
+    dbList = dbList.filter((s) => s.disaster_id === filterDisaster.value);
+  }
+  const includeHad = !filterSource.value || filterSource.value === 'had';
+  return includeHad ? [...dbList, ...hadNormalized.value] : dbList;
+});
+
+const hadStatusLabel = computed(() => {
+  if (hadStatus.value === 'live') return t('shelters.hadLive');
+  if (hadStatus.value === 'cache') return t('shelters.hadCache');
+  if (hadStatus.value === 'fallback') return t('shelters.hadFallback');
+  return '';
 });
 
 // Available beds (wireframe) = capacity − current occupancy. Null when no capacity set.
@@ -140,13 +183,31 @@ async function reviewPlace(id, status) {
   }
 }
 
+async function loadHadShelters() {
+  try {
+    const res = await Promise.race([
+      fetchHkOfficialShelters(),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 4000)),
+    ]);
+    const list = res?.shelters || res?.data?.features || res?.features || [];
+    hadShelters.value = Array.isArray(list) ? list : [];
+    hadStatus.value = res?.source_status || null;
+  } catch {
+    // Silent degradation: never block DB shelters when official HK feed is unreachable
+    hadShelters.value = [];
+    hadStatus.value = null;
+  }
+}
+
 async function load() {
   loading.value = true;
   error.value = '';
   try {
+    const dbSource = filterSource.value && filterSource.value !== 'had' ? filterSource.value : undefined;
     const [sRes, dRes] = await Promise.all([
-      getShelters({ disaster_id: filterDisaster.value || undefined, source: filterSource.value || undefined }),
+      getShelters({ disaster_id: filterDisaster.value || undefined, source: dbSource }),
       getDisasters(),
+      hadShelters.value.length === 0 ? loadHadShelters() : Promise.resolve(),
     ]);
     shelters.value  = sRes.shelters || [];
     disasters.value = (dRes.disasters || []).filter((d) => d.active);
@@ -264,6 +325,7 @@ watch([filterSource, filterDisaster], () => {
       <div class="filters">
         <select v-model="filterSource" class="filter-sel">
           <option value="">{{ $t('shelters.allSources') }}</option>
+          <option value="had">{{ $t('source.had') }}</option>
           <option value="government">{{ $t('source.government') }}</option>
           <option value="volunteer">{{ $t('source.volunteer') }}</option>
           <option value="citizen">{{ $t('source.citizen') }}</option>
@@ -304,6 +366,12 @@ watch([filterSource, filterDisaster], () => {
       </div>
     </div>
 
+    <div v-if="hadShelters.length > 0" class="had-feed-bar">
+      <AppIcon name="shield-checkmark" :size="14" style="color: var(--gov-blue);" />
+      <span>{{ $t('shelters.hadOfficialNote') }} ({{ hadShelters.length }})</span>
+      <span v-if="hadStatusLabel" class="had-status-pill">{{ hadStatusLabel }}</span>
+    </div>
+
     <!-- ── Shelters table ────────────────────────────────────────── -->
     <div class="table-wrap" v-if="!loading">
       <table class="data-table" v-if="filtered.length">
@@ -336,9 +404,12 @@ watch([filterSource, filterDisaster], () => {
             <td><span class="text-mono text-sm">{{ s.phone || '—' }}</span></td>
             <td><span class="text-sm text-lo">{{ s.hours_open || '—' }}</span></td>
             <td v-if="canManage" class="actions-cell">
-              <button @click="openCapacity(s)" class="btn-sm btn-outline"><AppIcon name="people" :size="13" /> {{ $t('shelters.capacity') }}</button>
-              <button @click="openEdit(s)" class="btn-sm btn-outline"><AppIcon name="create" :size="13" /> {{ $t('common.edit') }}</button>
-              <button @click="remove(s.id)" class="btn-sm btn-outline" :aria-label="$t('common.remove')"><AppIcon name="close" :size="13" /></button>
+              <template v-if="!s._isHad">
+                <button @click="openCapacity(s)" class="btn-sm btn-outline"><AppIcon name="people" :size="13" /> {{ $t('shelters.capacity') }}</button>
+                <button @click="openEdit(s)" class="btn-sm btn-outline"><AppIcon name="create" :size="13" /> {{ $t('common.edit') }}</button>
+                <button @click="remove(s.id)" class="btn-sm btn-outline" :aria-label="$t('common.remove')"><AppIcon name="close" :size="13" /></button>
+              </template>
+              <span v-else class="text-lo text-sm">—</span>
             </td>
           </tr>
         </tbody>
@@ -401,7 +472,7 @@ watch([filterSource, filterDisaster], () => {
             </label>
             <label class="field">
               <span class="field-lbl">{{ $t('shelters.fPhone') }}</span>
-              <input v-model="form.phone" class="field-input font-mono" placeholder="+886-2-1234-5678" />
+              <input v-model="form.phone" class="field-input font-mono" placeholder="+852 2345 6789" />
             </label>
             <label class="field">
               <span class="field-lbl">{{ $t('shelters.fContactName') }}</span>
@@ -543,6 +614,20 @@ watch([filterSource, filterDisaster], () => {
 
 .source-badge { font-size: 13px; color: var(--text-md); text-transform: capitalize; }
 .src-government, .src-volunteer, .src-citizen { background: none; border: none; color: var(--text-md); }
+.src-had { color: var(--gov-blue-text); font-weight: 600; }
+
+.had-feed-bar {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 8px 12px; margin-bottom: var(--sp-3);
+  background: var(--gov-blue-dim); border: 1px solid var(--gov-blue-border);
+  border-radius: var(--radius-sm); font-size: 12.5px; color: var(--gov-blue-text);
+}
+.had-status-pill {
+  margin-left: auto; padding: 2px 8px; border-radius: 2px;
+  font-size: 11px; font-weight: 700; font-family: var(--font-mono);
+  background: var(--bg-panel); border: 1px solid var(--gov-blue-border);
+  color: var(--gov-blue-text);
+}
 
 .cap-nums  { display: block; font-family: var(--font-mono); font-size: 13px; color: var(--text-hi); white-space: nowrap; }
 .cap-bar-wrap { flex: 1; max-width: 60px; height: 4px; background: var(--border-line); border-radius: 2px; overflow: hidden; }

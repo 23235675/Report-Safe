@@ -70,12 +70,12 @@ module.exports = function createUsersRouter() {
   const router = express.Router();
 
   // Registration + linking are abuse/enumeration vectors → rate-limited (M2).
-  const registerLimiter = rateLimit({ windowMs: 60 * 60 * 1000, max: 10, message: 'Too many registrations from this address.' });
-  const linkLimiter     = rateLimit({ windowMs: 60 * 60 * 1000, max: 50, message: 'Link request limit reached (50/hour).' });
+  const registerLimiter = rateLimit({ prefix: 'user-register', windowMs: 60 * 60 * 1000, max: 10, message: 'Too many registrations from this address.' });
+  const linkLimiter     = rateLimit({ prefix: 'user-links',    windowMs: 60 * 60 * 1000, max: 50, message: 'Link request limit reached (50/hour).' });
   // Token refresh is a credential operation — limit brute-force attempts.
-  const refreshLimiter  = rateLimit({ windowMs: 15 * 60 * 1000, max: 30, message: 'Too many token refresh attempts.' });
+  const refreshLimiter  = rateLimit({ prefix: 'user-refresh',  windowMs: 15 * 60 * 1000, max: 30, message: 'Too many token refresh attempts.' });
   // OTP requests are an SMS-cost + enumeration vector — limit them.
-  const otpLimiter      = rateLimit({ windowMs: 15 * 60 * 1000, max: 5,  message: 'Too many OTP requests — try again later.' });
+  const otpLimiter      = rateLimit({ prefix: 'user-otp',      windowMs: 15 * 60 * 1000, max: 5,  message: 'Too many OTP requests — try again later.' });
 
   /**
    * If OTP enforcement is on, the request body must carry a valid `otp` for the
@@ -553,3 +553,5 @@ module.exports = function createUsersRouter() {
 
   return router;
 };
+
+module.exports.maskPersonalId = maskPersonalId;

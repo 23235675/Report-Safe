@@ -6,6 +6,9 @@ const { boxFilter } = require('../services/reportStore');
 const { haversineKm } = require('../lib/geo');
 const { AedQuerySchema } = require('../lib/zodSchemas');
 const { mapId } = require('../lib/mongoMap');
+const { logger } = require('../lib/logger');
+
+const GEO_SCAN_CAP = 5000;
 
 /**
  * Public AED (Automated External Defibrillator) registry. Seeded now; a real
@@ -26,14 +29,14 @@ module.exports = function createAedRouter() {
       const docs = await collection('aed_locations').find({
         active: true,
         ...boxFilter(lat, lng, radius),
-      }).toArray();
+      }).limit(GEO_SCAN_CAP).toArray();
       const within = docs
         .map((d) => ({ ...mapId(d), distance_km: haversineKm(lat, lng, d.lat, d.lng) }))
         .filter((d) => d.distance_km <= radius)
         .sort((a, b) => a.distance_km - b.distance_km);
       return res.json({ ok: true, data: within });
     } catch (err) {
-      console.error('[routes/aed GET /] failed:', err);
+      logger.error('[routes/aed GET /] failed:', err);
       return res.status(500).json({ error: 'Internal server error' });
     }
   });

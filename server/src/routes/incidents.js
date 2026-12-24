@@ -11,6 +11,9 @@ const { IncidentCreateSchema, IncidentRespondSchema } = require('../lib/zodSchem
 const { mapId } = require('../lib/mongoMap');
 const incidentEngine = require('../services/incidentEngine');
 const realtimeService = require('../services/realtimeService');
+const { logger } = require('../lib/logger');
+
+const GEO_SCAN_CAP = 5000;
 
 /** Response statuses where a responder's live position is shared with the team. */
 const ACTIVE_RESPONSE = new Set(['enroute', 'onscene']);
@@ -32,7 +35,7 @@ module.exports = function createIncidentsRouter(io) {
     const docs = await collection('aed_locations').find({
       active: true,
       ...boxFilter(lat, lng, radiusKm),
-    }).toArray();
+    }).limit(GEO_SCAN_CAP).toArray();
     return docs
       .map((d) => ({ ...mapId(d), distance_km: haversineKm(lat, lng, d.lat, d.lng) }))
       .filter((d) => d.distance_km <= radiusKm)
@@ -78,7 +81,7 @@ module.exports = function createIncidentsRouter(io) {
       logAudit({ action: 'incident.create', entity: 'incidents', entityId: result.incident.id, details: { type: parsed.data.type, matched: result.matched } });
       return res.status(201).json({ ok: true, data: result.incident, matched: result.matched });
     } catch (err) {
-      console.error('[routes/incidents POST /] failed:', err);
+      logger.error('[routes/incidents POST /] failed:', err);
       return res.status(500).json({ error: 'Internal server error' });
     }
   });
@@ -112,7 +115,7 @@ module.exports = function createIncidentsRouter(io) {
       }));
       return res.json({ ok: true, data });
     } catch (err) {
-      console.error('[routes/incidents GET /active] failed:', err);
+      logger.error('[routes/incidents GET /active] failed:', err);
       return res.status(500).json({ error: 'Internal server error' });
     }
   });
@@ -143,7 +146,7 @@ module.exports = function createIncidentsRouter(io) {
       const docs = await collection('incidents').find({
         status: 'active',
         ...boxFilter(lat, lng, radiusKm),
-      }).toArray();
+      }).limit(GEO_SCAN_CAP).toArray();
       const data = docs
         .map((d) => mapId(d))
         .filter((i) => canView(req, i))
@@ -156,7 +159,7 @@ module.exports = function createIncidentsRouter(io) {
         .sort((a, b) => a.distance_km - b.distance_km);
       return res.json({ ok: true, data });
     } catch (err) {
-      console.error('[routes/incidents GET /nearby] failed:', err);
+      logger.error('[routes/incidents GET /nearby] failed:', err);
       return res.status(500).json({ error: 'Internal server error' });
     }
   });
@@ -176,7 +179,7 @@ module.exports = function createIncidentsRouter(io) {
       ]);
       return res.json({ ok: true, data: { incident, aeds, responders } });
     } catch (err) {
-      console.error('[routes/incidents GET /:id] failed:', err);
+      logger.error('[routes/incidents GET /:id] failed:', err);
       return res.status(500).json({ error: 'Internal server error' });
     }
   });
@@ -234,7 +237,7 @@ module.exports = function createIncidentsRouter(io) {
       }
       return res.json({ ok: true });
     } catch (err) {
-      console.error('[routes/incidents POST /:id/respond] failed:', err);
+      logger.error('[routes/incidents POST /:id/respond] failed:', err);
       return res.status(500).json({ error: 'Internal server error' });
     }
   });
@@ -248,7 +251,7 @@ module.exports = function createIncidentsRouter(io) {
       logAudit({ action: 'incident.resolve', entity: 'incidents', entityId: req.params.id, details: { status } });
       return res.json({ ok: true, data: incident });
     } catch (err) {
-      console.error('[routes/incidents POST /:id/resolve] failed:', err);
+      logger.error('[routes/incidents POST /:id/resolve] failed:', err);
       return res.status(500).json({ error: 'Internal server error' });
     }
   });

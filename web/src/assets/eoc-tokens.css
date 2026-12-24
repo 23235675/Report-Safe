@@ -1,0 +1,162 @@
+@import "tailwindcss";
+@import "./main.css" layer(components);
+
+/* ============================================================================
+   Report Safe — Phase 4 EOC Dark Command Center Design Tokens
+   ----------------------------------------------------------------------------
+   Scoped under `.eoc-dark` / `[data-theme="eoc-dark"]` so the citizen light
+   theme ("Beacon" Pine Green in main.css) remains 100% untouched.
+
+   Semantic Separation Rule (Non-Negotiable):
+     1. Triage Palette (`--triage-*`):
+        Used EXCLUSIVELY for the 9 canonical citizen safety / rescue statuses
+        (red / orange / amber / sky-rescued / emerald-safe / slate-deceased).
+     2. Privacy & Exposure Palette (`--privacy-*`):
+        Used EXCLUSIVELY for data-exposure / sync tiers (violet / teal /
+        indigo / cyan) so privacy badges NEVER visually collide with triage
+        urgency hues.
+   ============================================================================ */
+
+@theme inline {
+  --color-background: var(--eoc-background);
+  --color-foreground: var(--eoc-foreground);
+  --color-card: var(--eoc-card);
+  --color-card-foreground: var(--eoc-card-foreground);
+  --color-popover: var(--eoc-popover);
+  --color-popover-foreground: var(--eoc-popover-foreground);
+  --color-primary: var(--eoc-primary);
+  --color-primary-foreground: var(--eoc-primary-foreground);
+  --color-secondary: var(--eoc-secondary);
+  --color-secondary-foreground: var(--eoc-secondary-foreground);
+  --color-muted: var(--eoc-muted);
+  --color-muted-foreground: var(--eoc-muted-foreground);
+  --color-accent: var(--eoc-accent);
+  --color-accent-foreground: var(--eoc-accent-foreground);
+  --color-destructive: var(--eoc-destructive);
+  --color-destructive-foreground: var(--eoc-destructive-foreground);
+  --color-border: var(--eoc-border);
+  --color-input: var(--eoc-input);
+  --color-ring: var(--eoc-ring);
+  --radius-sm: calc(var(--eoc-radius) - 4px);
+  --radius-md: calc(var(--eoc-radius) - 2px);
+  --radius-lg: var(--eoc-radius);
+  --radius-xl: calc(var(--eoc-radius) + 4px);
+}
+
+:root {
+  --eoc-radius: 0.5rem;
+
+  /* ── 1. Triage Semantic Palette (9 Canonical Statuses) ────────────────── */
+  --triage-need-help:             #ef4444;
+  --triage-need-help-bg:          rgba(239, 68, 68, 0.16);
+  --triage-need-help-border:      rgba(239, 68, 68, 0.45);
+
+  --triage-injured:               #f97316;
+  --triage-injured-bg:            rgba(249, 115, 22, 0.16);
+  --triage-injured-border:        rgba(249, 115, 22, 0.45);
+
+  --triage-verified-missing:      #dc2626;
+  --triage-verified-missing-bg:   rgba(220, 38, 38, 0.20);
+  --triage-verified-missing-border: rgba(220, 38, 38, 0.55);
+
+  --triage-missing:               #ea580c;
+  --triage-missing-bg:            rgba(234, 88, 12, 0.16);
+  --triage-missing-border:        rgba(234, 88, 12, 0.45);
+
+  --triage-awaiting:              #f59e0b;
+  --triage-awaiting-bg:           rgba(245, 158, 11, 0.16);
+  --triage-awaiting-border:       rgba(245, 158, 11, 0.45);
+
+  --triage-pot-missing:           #eab308;
+  --triage-pot-missing-bg:        rgba(234, 179, 8, 0.16);
+  --triage-pot-missing-border:    rgba(234, 179, 8, 0.42);
+
+  --triage-rescued:               #38bdf8;
+  --triage-rescued-bg:            rgba(56, 189, 248, 0.16);
+  --triage-rescued-border:        rgba(56, 189, 248, 0.45);
+
+  --triage-safe:                  #22c55e;
+  --triage-safe-bg:               rgba(34, 197, 94, 0.16);
+  --triage-safe-border:           rgba(34, 197, 94, 0.42);
+
+  --triage-deceased:              #94a3b8;
+  --triage-deceased-bg:           rgba(148, 163, 184, 0.16);
+  --triage-deceased-border:       rgba(148, 163, 184, 0.38);
+
+  /* ── 2. Privacy & Exposure Semantic Palette (Distinct Cool/Neutral Hues) ─ */
+  --privacy-pending:              #a855f7; /* violet: local outbox, unsynced */
+  --privacy-pending-bg:           rgba(168, 85, 247, 0.16);
+  --privacy-pending-border:       rgba(168, 85, 247, 0.42);
+
+  --privacy-synced:               #14b8a6; /* teal: delivered & persisted */
+  --privacy-synced-bg:            rgba(20, 184, 166, 0.16);
+  --privacy-synced-border:        rgba(20, 184, 166, 0.42);
+
+  --privacy-coarse:               #818cf8; /* indigo: 250m/500m fuzzy circle */
+  --privacy-coarse-bg:            rgba(129, 140, 248, 0.16);
+  --privacy-coarse-border:        rgba(129, 140, 248, 0.42);
+
+  --privacy-rescue:               #06b6d4; /* cyan: authorized exact GPS */
+  --privacy-rescue-bg:            rgba(6, 182, 212, 0.16);
+  --privacy-rescue-border:        rgba(6, 182, 212, 0.45);
+}
+
+/* ── Dark EOC Command Center Surface Tokens ──────────────────────────────── */
+.eoc-dark,
+[data-theme="eoc-dark"] {
+  --eoc-background:               #060b16;
+  --eoc-foreground:               #f1f5f9;
+  --eoc-card:                     #0b1324;
+  --eoc-card-foreground:          #f1f5f9;
+  --eoc-popover:                  #0f1a30;
+  --eoc-popover-foreground:       #f8fafc;
+  --eoc-primary:                  #38bdf8;
+  --eoc-primary-foreground:       #060b16;
+  --eoc-secondary:                #132038;
+  --eoc-secondary-foreground:     #e2e8f0;
+  --eoc-muted:                    #111c32;
+  --eoc-muted-foreground:         #94a3b8;
+  --eoc-accent:                   #1d3154;
+  --eoc-accent-foreground:        #f8fafc;
+  --eoc-destructive:              #ef4444;
+  --eoc-destructive-foreground:   #fef2f2;
+  --eoc-border:                   rgba(148, 163, 184, 0.2);
+  --eoc-input:                    rgba(148, 163, 184, 0.28);
+  --eoc-ring:                     rgba(56, 189, 248, 0.55);
+
+  color-scheme: dark;
+  background-color: var(--eoc-background);
+  color: var(--eoc-foreground);
+
+  /* Also remap legacy main.css tokens inside .eoc-dark so inherited typography/borders stay crisp */
+  --text-hi: #f8fafc;
+  --text-md: #cbd5e1;
+  --text-lo: #94a3b8;
+  --bg-canvas: #060b16;
+  --bg-panel: #0b1324;
+  --bg-raised: #111c32;
+  --border-line: rgba(148, 163, 184, 0.2);
+}
+
+@layer components {
+  .eoc-dark button,
+  .eoc-light button {
+    background: transparent;
+    color: inherit;
+    border-color: transparent;
+    min-height: auto;
+    height: auto;
+    width: auto;
+    padding: 0;
+    margin: 0;
+    box-shadow: none;
+  }
+
+  .eoc-dark h1,
+  .eoc-dark h2,
+  .eoc-dark h3,
+  .eoc-dark h4 {
+    color: var(--eoc-foreground);
+    margin: 0;
+  }
+}

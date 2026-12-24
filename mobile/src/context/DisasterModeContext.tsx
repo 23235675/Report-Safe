@@ -1,10 +1,22 @@
 import React, {
   createContext, useContext, useEffect, useRef, useState, useCallback,
 } from 'react';
-import { API_BASE_URL, getStats, getDisasters, currentUserId, getIncident, respondToIncident } from '../api/apiClient';
-import { severityRank } from '../utils/severity';
-import { resolveLocation, DEFAULT_LOCATION } from '../utils/location';
-import type { Stats, Disaster, IncidentDetail, IncidentResponder } from '../api/apiClient';
+import {
+  API_BASE_URL, getStats, getDisasters, getPublicAdvisories,
+  currentUserId, getIncident, respondToIncident,
+} from '../api/apiClient';
+import { resolveLocationWithSource, DEFAULT_LOCATION, type LocationSource } from '../utils/location';
+import type {
+  Stats, Disaster, IncidentDetail, IncidentResponder,
+  PublicPosture, PublicEvacuationAdvisory,
+} from '../api/apiClient';
+import { advisoryDismissKey } from '../utils/grid';
+import {
+  withinRadiusKm,
+  computeDisasterGate,
+  applyDisasterDeactivated,
+  handleMissingAlertPayload,
+} from './disasterModeHelpers';
 
 export interface LovedOneAlertItem {
   id: string;
@@ -29,13 +41,17 @@ import { translateStandalone } from '../i18n';
  */
 
 const SOCKET_EVENTS = {
-  REGISTER:          'register',
-  DISASTER_ALERT:    'disaster_alert',
-  LOVED_ONE_ALERT:   'loved_one_alert',
-  STATS_UPDATE:      'stats_update',
-  INCIDENT_ALERT:    'incident_alert',
-  INCIDENT_UPDATE:   'incident_update',
-  INCIDENT_RESOLVED: 'incident_resolved',
+  REGISTER:                        'register',
+  DISASTER_ALERT:                  'disaster_alert',
+  DISASTER_DEACTIVATED:            'disaster_deactivated',
+  DISASTER_PUBLIC_POSTURE_CHANGED: 'disaster:public_posture_changed',
+  DISASTER_EVACUATION_ADVISORY:    'disaster:evacuation_advisory',
+  LOVED_ONE_ALERT:                 'loved_one_alert',
+  STATS_UPDATE:                    'stats_update',
+  MISSING_ALERT:                   'missing_alert',
+  INCIDENT_ALERT:                  'incident_alert',
+  INCIDENT_UPDATE:                 'incident_update',
+  INCIDENT_RESOLVED:               'incident_resolved',
 } as const;
 
 const ACK_KEY = 'rs_ack_disasters';
@@ -66,6 +82,12 @@ interface DisasterModeValue {
   inDisasterZone: boolean;
   /** Best-known device location (falls back to a HK default). */
   location: { lat: number; lng: number };
+  /** Whether location came from real GPS, dev override, or HK-centre fallback. */
+  locationSource: LocationSource;
+  /** Sanitized +15m preemptive evacuation advisories (FR-9.2 / FR-9.5). */
+  publicAdvisories: PublicEvacuationAdvisory[];
+  dismissedAdvisories: Set<string>;
+  dismissAdvisory: (disasterId: string, gridId: string) => void;
   refresh: () => Promise<void>;
   /** Mark a disaster as responded-to, dismissing the gate for it. */
   acknowledgeDisaster: (id: string) => void;
@@ -93,23 +115,6 @@ interface DisasterModeValue {
 }
 
 const DisasterModeContext = createContext<DisasterModeValue | null>(null);
-
-/** Great-circle distance in km (Haversine) — mirrors server lib/geo.js. */
-function withinRadiusKm(
-  a: { lat: number; lng: number },
-  b: { lat: number; lng: number },
-  radiusKm: number,
-): boolean {
-  const R = 6371;
-  const dLat = ((b.lat - a.lat) * Math.PI) / 180;
-  const dLng = ((b.lng - a.lng) * Math.PI) / 180;
-  const s =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos((a.lat * Math.PI) / 180) *
-      Math.cos((b.lat * Math.PI) / 180) *
-      Math.sin(dLng / 2) ** 2;
-  return R * 2 * Math.atan2(Math.sqrt(s), Math.sqrt(1 - s)) <= radiusKm;
-}
 
 function loadAck(): Set<string> {
   try {
@@ -139,6 +144,9 @@ export function DisasterModeProvider({ children }: { children: React.ReactNode }
   const [activeDisaster, setActiveDisaster] = useState<Disaster | null>(null);
   const [inDisasterZone, setInDisasterZone] = useState(false);
   const [location, setLocation]           = useState(DEFAULT_LOCATION);
+  const [locationSource, setLocationSource] = useState<LocationSource>('fallback');
+  const [publicAdvisories, setPublicAdvisories] = useState<PublicEvacuationAdvisory[]>([]);
+  const [dismissedAdvisories, setDismissedAdvisories] = useState<Set<string>>(() => new Set());
   const [lovedOneAlerts, setLovedOneAlerts] = useState<LovedOneAlertItem[]>([]);
   const [activeIncident, setActiveIncident] = useState<IncidentDetail | null>(null);
 
@@ -151,26 +159,14 @@ export function DisasterModeProvider({ children }: { children: React.ReactNode }
 
   /** Recompute the gate from current disasters + location + acknowledgements. */
   const recompute = useCallback(() => {
-    // In-zone for an active disaster, ignoring acknowledgement — drives
-    // disaster-only features that should stay available after self-reporting.
-    setInDisasterZone(disastersRef.current.some((d) =>
-      d.active !== false &&
-      (serverFlaggedRef.current.has(d.id) || withinRadiusKm(locRef.current, d, d.radius_km)),
-    ));
-    const candidates = disastersRef.current.filter((d) =>
-      d.active !== false &&
-      !ackRef.current.has(d.id) &&
-      (serverFlaggedRef.current.has(d.id) || withinRadiusKm(locRef.current, d, d.radius_km)),
+    const gate = computeDisasterGate(
+      disastersRef.current,
+      locRef.current,
+      ackRef.current,
+      serverFlaggedRef.current,
     );
-    if (candidates.length === 0) {
-      setActiveDisaster(null);
-      return;
-    }
-    // Most severe first, then most recently started.
-    candidates.sort(
-      (a, b) => severityRank(b.severity) - severityRank(a.severity) || (b.started_at ?? 0) - (a.started_at ?? 0),
-    );
-    setActiveDisaster(candidates[0] ?? null);
+    setInDisasterZone(gate.inDisasterZone);
+    setActiveDisaster(gate.activeDisaster);
   }, []);
 
   const applyDisasters = useCallback((list: Disaster[]) => {
@@ -181,9 +177,10 @@ export function DisasterModeProvider({ children }: { children: React.ReactNode }
 
   const refresh = useCallback(async () => {
     try {
-      const [s, d] = await Promise.all([getStats(), getDisasters()]);
+      const [s, d, adv] = await Promise.all([getStats(), getDisasters(), getPublicAdvisories()]);
       setStats(s);
       applyDisasters(d);
+      setPublicAdvisories(adv);
       setError(false);
       loadedRef.current = true;
       setLoaded(true);
@@ -200,6 +197,14 @@ export function DisasterModeProvider({ children }: { children: React.ReactNode }
       /* ignore */
     }
   }, [applyDisasters]);
+
+  const dismissAdvisory = useCallback((disasterId: string, gridId: string) => {
+    setDismissedAdvisories((prev) => {
+      const next = new Set(prev);
+      next.add(advisoryDismissKey(disasterId, gridId));
+      return next;
+    });
+  }, []);
 
   const dismissLovedOneAlert = useCallback((id: string) => {
     setLovedOneAlerts((prev) => prev.filter((a) => a.id !== id));
@@ -287,10 +292,12 @@ export function DisasterModeProvider({ children }: { children: React.ReactNode }
     (async () => {
       await refresh(); // initial data (uses default location until GPS resolves)
 
-      const loc = await resolveLocation();
+      const resolved = await resolveLocationWithSource();
       if (!mounted) return;
+      const loc = { lat: resolved.lat, lng: resolved.lng };
       locRef.current = loc;
       setLocation(loc);
+      setLocationSource(resolved.source);
       recompute(); // re-evaluate the gate now that real location is known
 
       // Register this device for REMOTE push with its real location, so the
@@ -323,6 +330,49 @@ export function DisasterModeProvider({ children }: { children: React.ReactNode }
             : [d, ...disastersRef.current];
           applyDisasters(next);
           notificationService.notifyDisaster(d); // fire local OS notification
+        });
+        socket.on(SOCKET_EVENTS.DISASTER_DEACTIVATED, (payload: { id?: string }) => {
+          const next = applyDisasterDeactivated({
+            disasters: disastersRef.current,
+            serverFlaggedIds: serverFlaggedRef.current,
+            lovedOneAlerts: [],
+            payload,
+          });
+          if (payload?.id) {
+            // Immediately purge cached evacuation advisory & loved-one alerts for deactivated disaster (FR-9.1).
+            setPublicAdvisories((prev) => prev.filter((a) => a.disaster_id !== payload.id));
+            setLovedOneAlerts((prev) => prev.filter((a) => a.disaster.id !== payload.id));
+          }
+          if (!next.changed && !payload?.id) return;
+          serverFlaggedRef.current = next.serverFlaggedIds;
+          applyDisasters(next.disasters);
+        });
+        socket.on(
+          SOCKET_EVENTS.DISASTER_PUBLIC_POSTURE_CHANGED,
+          (payload: { disaster_id?: string; public_posture?: PublicPosture | null }) => {
+            if (!payload?.disaster_id) return;
+            const exists = disastersRef.current.some((d) => d.id === payload.disaster_id);
+            if (!exists) return;
+            const next = disastersRef.current.map((d) =>
+              d.id === payload.disaster_id
+                ? { ...d, public_posture: payload.public_posture ?? null }
+                : d,
+            );
+            applyDisasters(next);
+          },
+        );
+        socket.on(
+          SOCKET_EVENTS.DISASTER_EVACUATION_ADVISORY,
+          (advisory: PublicEvacuationAdvisory) => {
+            if (!advisory?.disaster_id) return;
+            setPublicAdvisories((prev) => {
+              const others = prev.filter((a) => a.disaster_id !== advisory.disaster_id);
+              return [...others, advisory];
+            });
+          },
+        );
+        socket.on(SOCKET_EVENTS.MISSING_ALERT, (payload: { ids?: string[] }) => {
+          handleMissingAlertPayload(payload, () => refresh());
         });
         // A confirmed loved one is inside an affected zone. Notify ONLY — do not
         // flag a disaster or recompute the gate: the recipient isn't in the zone,
@@ -379,6 +429,10 @@ export function DisasterModeProvider({ children }: { children: React.ReactNode }
     inDisasterMode: activeDisaster != null,
     inDisasterZone,
     location,
+    locationSource,
+    publicAdvisories,
+    dismissedAdvisories,
+    dismissAdvisory,
     refresh,
     acknowledgeDisaster,
     acknowledgeAllInZone,

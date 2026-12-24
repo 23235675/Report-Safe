@@ -1,5 +1,5 @@
 import * as apiClient from '../api/apiClient';
-import type { PendingReport } from '../api/apiClient';
+import type { PendingReport, BystanderSignalPayload } from '../api/apiClient';
 import { outboxDb } from '../db/outboxDb';
 import { meshTransport } from '../mesh/MockMeshTransport';
 import { connectivityWatcher } from './connectivityWatcher';
@@ -36,8 +36,8 @@ function isPermanentRejection(status?: number): boolean {
 export function initMeshListener() {
   meshTransport.onReceive(async (reports, fromPeer) => {
     for (const report of reports) {
-      // Create a mock signature for now
-      const mockSignature = 'mock-signature-' + Date.now();
+      // Development-phase signature aligned with server cryptoHelper.js until device PKI keys are provisioned.
+      const mockSignature = 'valid_sig';
       await outboxDb.enqueueMeshRelay(report, fromPeer.id, mockSignature);
     }
     // Try to deliver if we have internet
@@ -60,6 +60,17 @@ export async function submitReport(report: PendingReport): Promise<DeliveryResul
   }
 }
 
+function makeRelayUuid(): string {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID();
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
 /**
  * Attempt to deliver one report (by id) or the whole pending queue.
  */
@@ -73,17 +84,11 @@ export async function attemptDelivery(reportId?: string): Promise<DeliveryResult
       pending = await outboxDb.getPending();
     }
 
-    if (pending.length === 0) {
-      return { delivered: 0, relayed: 0, queued: 0 };
-    }
+    const connected = await connectivityWatcher.isConnected();
 
-    // Layer 1: Direct internet.
-    if (await connectivityWatcher.isConnected()) {
-      let delivered = 0;
-      let rejected = 0;
-      let lastError: string | undefined;
-
-      // Handle batch relay of mesh reports
+    // Flush any queued peer mesh relays whenever internet is available,
+    // even if this device has zero own pending reports.
+    if (connected) {
       const meshRelays = await outboxDb.getPendingMeshRelays();
       if (meshRelays.length > 0) {
         const relayPayload = meshRelays.map(r => ({
@@ -92,18 +97,34 @@ export async function attemptDelivery(reportId?: string): Promise<DeliveryResult
             timestamp: new Date(r.payload.created_at).toISOString(),
             status: r.payload.status,
             lat: r.payload.lat,
-            lng: r.payload.lng
+            lng: r.payload.lng,
+            ...(r.payload.floor != null ? { floor: r.payload.floor } : {}),
+            ...(r.payload.medical_notes != null ? { medical_notes: r.payload.medical_notes } : {}),
           },
           signature: r.signature
         }));
-        
-        // Mock relayId
-        const relayId = 'mock-relay-id';
+
+        const relayId = makeRelayUuid();
         const result = await apiClient.batchRelayReports(relayId, relayPayload);
-        if (result.ok || isPermanentRejection(result.status)) {
+        // Never-lose invariant: only mark mesh relays sent when the server accepts them.
+        if (result.ok) {
           await outboxDb.markMeshRelaysSent(meshRelays.map(r => r.id));
         }
       }
+    }
+
+    if (pending.length === 0) {
+      if (connected) {
+        await flushPendingSignals();
+      }
+      return { delivered: 0, relayed: 0, queued: 0 };
+    }
+
+    // Layer 1: Direct internet.
+    if (connected) {
+      let delivered = 0;
+      let rejected = 0;
+      let lastError: string | undefined;
 
       for (const report of pending) {
         const { ok, status, error } = await apiClient.submitReport(report);
@@ -121,6 +142,10 @@ export async function attemptDelivery(reportId?: string): Promise<DeliveryResult
           lastError = error;
         }
         // else: transient → leave queued.
+      }
+      // Emergency outbox ALWAYS flushes before bystander signal_outbox (FR-9.3).
+      if (!reportId) {
+        await flushPendingSignals();
       }
       return { delivered, relayed: 0, queued: pending.length - delivered - rejected, rejected, error: lastError };
     }
@@ -148,4 +173,69 @@ export async function attemptDelivery(reportId?: string): Promise<DeliveryResult
     console.error('[syncService.attemptDelivery] delivery attempt failed:', err);
     return { delivered: 0, relayed: 0, queued: reportId ? 1 : 0 };
   }
+}
+
+export interface SignalSubmitResult {
+  delivered: boolean;
+  queued: boolean;
+  dropped?: boolean;
+  deduplicated?: boolean;
+  error?: string;
+}
+
+/**
+ * Flush pending non-expired bystander signals over direct internet ONLY (never Mesh).
+ * Skips cleanly when unauthenticated. Drops on permanent 400/422; marks sent on
+ * 201 or 200 `{ ok: true, deduplicated: true }` (FR-9.3 / NFR-SEC-07).
+ */
+export async function flushPendingSignals(nowMs: number = Date.now()): Promise<{ delivered: number; dropped: number; queued: number }> {
+  if (typeof outboxDb.getPendingSignals !== 'function' || typeof apiClient.submitBystanderSignal !== 'function') {
+    return { delivered: 0, dropped: 0, queued: 0 };
+  }
+  if (typeof apiClient.hasAccessToken === 'function' && !apiClient.hasAccessToken()) {
+    return { delivered: 0, dropped: 0, queued: 0 };
+  }
+  const pending = await outboxDb.getPendingSignals(nowMs);
+  if (pending.length === 0) return { delivered: 0, dropped: 0, queued: 0 };
+
+  let delivered = 0;
+  let dropped = 0;
+  for (const row of pending) {
+    const res = await apiClient.submitBystanderSignal(row.payload);
+    if (res.ok) {
+      await outboxDb.markSignalSent(row.id);
+      delivered++;
+    } else if (isPermanentRejection(res.status)) {
+      await outboxDb.markSignalDropped(row.id);
+      dropped++;
+    }
+    // transient (401/403/429/5xx/network) -> stays pending until 10m expires_at
+  }
+  return { delivered, dropped, queued: pending.length - delivered - dropped };
+}
+
+/**
+ * Submit a citizen bystander hazard signal with 10-minute offline outbox fallback.
+ * Never relayed over peer Mesh (Mesh bandwidth is reserved for life-safety reports).
+ */
+export async function submitBystanderSignalQueued(
+  payload: BystanderSignalPayload,
+  nowMs: number = Date.now(),
+): Promise<SignalSubmitResult> {
+  await outboxDb.enqueueSignal(payload, nowMs);
+  const connected = await connectivityWatcher.isConnected();
+  const authed = typeof apiClient.hasAccessToken === 'function' ? apiClient.hasAccessToken() : true;
+  if (!connected || !authed) {
+    return { delivered: false, queued: true };
+  }
+  const res = await apiClient.submitBystanderSignal(payload);
+  if (res.ok) {
+    await outboxDb.markSignalSent(payload.idempotency_key);
+    return { delivered: true, queued: false, deduplicated: Boolean(res.deduplicated) };
+  }
+  if (isPermanentRejection(res.status)) {
+    await outboxDb.markSignalDropped(payload.idempotency_key);
+    return { delivered: false, queued: false, dropped: true, error: res.error };
+  }
+  return { delivered: false, queued: true, error: res.error };
 }

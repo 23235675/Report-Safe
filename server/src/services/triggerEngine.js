@@ -60,29 +60,10 @@ function hkoSignal(type, severity) {
   return null;
 }
 
-/** Rotating cursor so each poll returns a different mock signal. */
-let feedCursor = 0;
+/** Rotating cursor (deprecated, unused) */
+// feedCursor removed
 /** Handle for the polling interval. */
 let pollTimer = null;
-
-/**
- * Early-warning feed signals.
- *
- * Hardcoded world-wide demo feeds were removed — the project relies fully
- * on the database; disasters enter via the seed or POST /api/disasters/trigger.
- * For demos, ENABLE_MOCK_FEEDS=true turns on a small rotating set of
- * Hong Kong (HKO-style) signals. A real integration would fetch HKO
- * warnings here (https://data.weather.gov.hk).
- * @returns {Array<object>}
- */
-function getMockDisasterFeeds() {
-  if (process.env.ENABLE_MOCK_FEEDS !== 'true') return [];
-  return [
-    { type: 'typhoon',   magnitude: null, severity: 4, lat: 22.302, lng: 114.177, radius_km: 60, description: 'Demo: Typhoon — HKO Gale Signal No. 8 (T8).' },
-    { type: 'flood',     magnitude: null, severity: 3, lat: 22.336, lng: 114.193, radius_km: 15, description: 'Demo: Black Rainstorm Warning — Kowloon flooding.' },
-    { type: 'landslide', magnitude: null, severity: 2, lat: 22.271, lng: 114.150, radius_km: 5,  description: 'Demo: Landslip Warning — Mid-Levels.' },
-  ];
-}
 
 /**
  * Whether a signal is severe enough to trigger a disaster.
@@ -338,9 +319,12 @@ async function activateDisaster(signal, io) {
       // Default the description to the HKO signal name so triggered disasters
       // carry locally-correct semantics even when the caller omits one.
       description: signal.description ?? (signalName ? `HKO ${signalName} in force.` : null),
+      affected_zone: signal.affected_zone ?? null,
+      zone_color: signal.zone_color ?? null,
       started_at: Date.now(),
       ended_at: null,
       active: true,
+      ...(signal.auto_triggered === true ? { auto_triggered: true } : {}),
     };
 
     // Persist the disaster (id → _id). The partial-unique (type, active) index
@@ -357,9 +341,12 @@ async function activateDisaster(signal, io) {
         lng: disaster.lng,
         radius_km: disaster.radius_km,
         description: disaster.description,
+        affected_zone: disaster.affected_zone,
+        zone_color: disaster.zone_color,
         started_at: disaster.started_at,
         ended_at: disaster.ended_at,
         active: disaster.active,
+        ...(disaster.auto_triggered === true ? { auto_triggered: true } : {}),
       });
     } catch (err) {
       if (err.code === 11000) {
@@ -410,15 +397,62 @@ async function activateDisaster(signal, io) {
  */
 async function checkFeeds(io) {
   try {
-    const feeds = getMockDisasterFeeds();
-    if (feeds.length === 0) return null; // feeds disabled — DB-driven only
-    const signal = feeds[feedCursor % feeds.length];
-    feedCursor += 1;
+    const settings = await collection('system_settings').findOne({ _id: 'disaster_auto_trigger' });
+    if (!settings || !settings.enabled) return null;
 
-    if (shouldTrigger(signal)) {
-      return await activateDisaster(signal, io);
+    let triggered = [];
+
+    // 1. HKO warnsum
+    try {
+      const res = await fetch('https://data.weather.gov.hk/weatherAPI/opendata/weather.php?dataType=warnsum&lang=en');
+      if (res.ok) {
+        const data = await res.json();
+        if (data.WTSUNAMI) {
+          triggered.push({ type: 'tsunami', magnitude: null, severity: 5, lat: 22.3, lng: 114.17, radius_km: 100, description: 'HKO Tsunami Warning', started_at: Date.now(), active: true, id: crypto.randomUUID() });
+        }
+        if (data.WRAINB || data.WL) {
+          triggered.push({ type: 'flood', magnitude: null, severity: 5, lat: 22.3, lng: 114.17, radius_km: 100, description: 'HKO Black Rainstorm / Landslip Warning', started_at: Date.now(), active: true, id: crypto.randomUUID() });
+        }
+        if (data.TC10) {
+          triggered.push({ type: 'typhoon', magnitude: null, severity: 5, lat: 22.3, lng: 114.17, radius_km: 100, description: 'HKO Hurricane Signal No. 10', started_at: Date.now(), active: true, id: crypto.randomUUID() });
+        }
+      }
+    } catch (e) {
+      console.warn('[triggerEngine] warnsum fetch error:', e.message);
     }
-    return null;
+
+    // 2. HKO qem (Earthquake)
+    try {
+      const res = await fetch('https://data.weather.gov.hk/weatherAPI/opendata/earthquake.php?dataType=qem&lang=en');
+      if (res.ok) {
+        const text = await res.text();
+        if (text) {
+          let data = JSON.parse(text);
+          const quakes = Array.isArray(data) ? data : [data];
+          for (const q of quakes) {
+            if (!q) continue;
+            const mag = Number(q.mag);
+            const lat = Number(q.lat);
+            const lng = Number(q.lon);
+            if (mag >= 6.0) {
+              const dist = haversineKm(22.3, 114.17, lat, lng);
+              if (dist <= 200) {
+                triggered.push({ type: 'earthquake', magnitude: mag, severity: 5, lat, lng, radius_km: 200, description: `HKO Earthquake Warning (Magnitude ${mag})`, started_at: Date.now(), active: true, id: crypto.randomUUID() });
+              }
+            }
+          }
+        }
+      }
+    } catch (e) {
+      console.warn('[triggerEngine] qem fetch error:', e.message);
+    }
+
+    for (const signal of triggered) {
+      await activateDisaster(signal, io);
+    }
+    
+    return triggered.length > 0 ? triggered[0] : null;
+
   } catch (err) {
     console.error('[triggerEngine.checkFeeds] failed to check feeds:', err);
     return null;
@@ -440,17 +474,12 @@ function triggerManual(payload, io) {
  * @param {import('socket.io').Server} io
  */
 function startPolling(io) {
-  // No mock feed → disasters are gov/route-driven (triggerManual), so an idle
-  // poll timer would only spin a leader-lock check every tick for nothing.
-  // Skip it entirely (mirrors incidentEngine.startPolling).
-  if (process.env.ENABLE_MOCK_FEEDS !== 'true') return;
   const { runIfLeader } = require('../lib/leaderLock');
   const interval = Number(process.env.DISASTER_POLL_INTERVAL_MS) || 30000;
-  const ttl = Math.ceil(interval * 1.1); // hold slightly past one tick (C4)
-  // Leader-gated so two instances don't both activate the same disaster.
+  const ttl = Math.ceil(interval * 1.1);
   const tick = () => runIfLeader('trigger', ttl, () => checkFeeds(io))
     .catch((err) => console.error('[triggerEngine.startPolling] poll failed:', err));
-  tick(); // run once immediately so the system feels alive on boot
+  tick();
   pollTimer = setInterval(tick, interval);
   if (pollTimer.unref) pollTimer.unref();
 }
@@ -467,7 +496,7 @@ function stopPolling() {
 
 /** Reset the rotating cursor (used by tests). */
 function _resetCursor() {
-  feedCursor = 0;
+  // feedCursor removed
 }
 
 module.exports = {
@@ -477,7 +506,6 @@ module.exports = {
   HKO_TC_SIGNALS,
   HKO_RAINSTORM,
   hkoSignal,
-  getMockDisasterFeeds,
   shouldTrigger,
   activateDisaster,
   findDevicesInRadius,

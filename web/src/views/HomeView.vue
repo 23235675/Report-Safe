@@ -1,6 +1,6 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted } from 'vue';
-import { useRoute, RouterLink } from 'vue-router';
+import { useRoute, useRouter, RouterLink } from 'vue-router';
 import { getStats, getDisasters } from '../api.js';
 import { useSocket } from '../socket.js';
 import DisasterBanner from '../components/DisasterBanner.vue';
@@ -9,7 +9,9 @@ import { DISASTER_ICON, severityInfo } from '../iconography.js';
 import { t, severityKey, disasterTypeLabel } from '../i18n/index.js';
 
 const route      = useRoute();
+const router     = useRouter();
 const authNotice = ref(route.query.authRequired === 'true');
+const quickSearch = ref('');
 
 const stats     = ref({ total: 0, safe: 0, injured: 0, need_help: 0, awaiting_response: 0, potentially_missing: 0, missing: 0, active_disasters: 0 });
 const disasters = ref([]);
@@ -20,8 +22,8 @@ const error     = ref(false);
 
 const typeFilter = ref('all');
 
-const { onStatsUpdate, onDisasterAlert } = useSocket();
-let offStats = null, offAlert = null;
+const { onStatsUpdate, onDisasterAlert, onDisasterDeactivated } = useSocket();
+let offStats = null, offAlert = null, offDeactivated = null;
 
 const isActive       = computed(() => stats.value.active_disasters > 0 || disasters.value.length > 0);
 const latestDisaster = computed(() => disasters.value[0] ?? null);
@@ -54,8 +56,13 @@ function lastUpdatedText(d) {
   try { return new Date(Number(ts)).toLocaleString(); } catch { return '—'; }
 }
 
-function printReport() {
-  if (typeof window !== 'undefined') window.print();
+function onQuickSearch() {
+  const q = quickSearch.value.trim();
+  if (!q) {
+    router.push('/family');
+    return;
+  }
+  router.push({ path: '/family', query: { q } });
 }
 
 async function load() {
@@ -74,29 +81,36 @@ async function load() {
 
 onMounted(() => {
   load();
-  offStats = onStatsUpdate((s) => { stats.value = s; });
+  offStats = onStatsUpdate(async (s) => {
+    stats.value = s;
+    if (s.active_disasters !== disasters.value.length) {
+      try {
+        const d = await getDisasters();
+        disasters.value = d.disasters || [];
+      } catch { /* ignore transient error */ }
+    }
+  });
   offAlert = onDisasterAlert((d) => {
-    if (!disasters.value.find((x) => x.id === d.id)) disasters.value = [d, ...disasters.value];
+    const idx = disasters.value.findIndex((x) => x.id === d.id);
+    if (idx === -1) disasters.value = [d, ...disasters.value];
+    else disasters.value = disasters.value.map((x) => (x.id === d.id ? d : x));
     dismissed.value = false;
   });
+  offDeactivated = onDisasterDeactivated(({ id }) => {
+    disasters.value = disasters.value.filter((x) => x.id !== id);
+  });
 });
-onUnmounted(() => { offStats?.(); offAlert?.(); });
+onUnmounted(() => { offStats?.(); offAlert?.(); offDeactivated?.(); });
 </script>
 
 <template>
-  <div class="home resp-shell">
+  <div class="home">
 
-    <div class="ds-header no-print">
+    <div class="ds-header">
       <h1>{{ $t('home.pageTitle') }}</h1>
-      <div class="ds-header-actions">
-        <span class="ds-status-chip"><span class="ds-status-dot"></span> {{ $t('home.statusActive') }}</span>
-        <button class="btn-teal-action" @click="printReport">
-          <AppIcon name="list" :size="14" /> {{ $t('home.printReport') }}
-        </button>
-      </div>
     </div>
 
-    <div v-if="authNotice" class="msg msg-info no-print" style="margin-bottom: var(--sp-5);">
+    <div v-if="authNotice" class="msg msg-info" style="margin-bottom: var(--sp-5);">
       {{ $t('home.authNotice') }}
     </div>
 
@@ -115,36 +129,62 @@ onUnmounted(() => { offStats?.(); offAlert?.(); });
       <div class="status-ribbon" :class="isActive ? 'ribbon-active' : 'ribbon-clear'">
         <AppIcon :name="isActive ? 'warning' : 'shield-checkmark'" :size="18" />
         <span class="ribbon-text">{{ ribbonText }}</span>
-        <RouterLink to="/report" class="ribbon-cta inline-ico no-print"><AppIcon name="megaphone" :size="14" /> {{ $t('home.reportStatus') }}</RouterLink>
+        <RouterLink to="/family" class="ribbon-cta inline-ico"><AppIcon name="search" :size="14" /> {{ $t('home.findSomeone') }}</RouterLink>
       </div>
 
-      <RouterLink to="/status" class="global-stats" title="View full status breakdown">
-        <div class="gs-item">
-          <span class="gs-val" style="color: var(--text-hi);">{{ stats.total }}</span>
-          <span class="gs-lbl inline-ico"><AppIcon name="list" :size="13" style="color: var(--text-lo);" /> {{ $t('home.statReports') }}</span>
+      <!-- Primary outside-zone task: look up a family member immediately from Home -->
+      <form class="quick-find-card" @submit.prevent="onQuickSearch">
+        <div class="qf-head">
+          <div class="qf-title inline-ico"><AppIcon name="people" :size="15" /> {{ $t('home.findFamilyTitle') }}</div>
+          <p class="qf-sub">{{ $t('home.findFamilySub') }}</p>
         </div>
-        <div class="gs-div"></div>
-        <div class="gs-item">
-          <span class="gs-val" style="color: var(--text-hi);">{{ stats.safe }}</span>
-          <span class="gs-lbl inline-ico"><AppIcon name="checkmark-circle" :size="13" style="color: var(--text-lo);" /> {{ $t('home.statSafe') }}</span>
+        <div class="qf-row">
+          <div class="qf-input-wrap">
+            <AppIcon name="search" :size="16" style="color: var(--text-lo);" />
+            <input
+              v-model="quickSearch"
+              type="search"
+              class="qf-input"
+              :placeholder="$t('home.findFamilyPlaceholder')"
+              autocomplete="off"
+            />
+          </div>
+          <button type="submit" class="btn-pine-action">
+            <AppIcon name="arrow-forward" :size="15" /> {{ $t('common.search') }}
+          </button>
         </div>
-        <div class="gs-div"></div>
-        <div class="gs-item">
-          <span class="gs-val" style="color: var(--text-hi);">{{ stats.injured }}</span>
-          <span class="gs-lbl inline-ico"><AppIcon name="medkit" :size="13" style="color: var(--text-lo);" /> {{ $t('home.statInjured') }}</span>
-        </div>
-        <div class="gs-div"></div>
-        <div class="gs-item">
-          <span class="gs-val" style="color: var(--text-hi);">{{ stats.need_help }}</span>
-          <span class="gs-lbl inline-ico"><AppIcon name="alert-circle" :size="13" style="color: var(--text-lo);" /> {{ $t('home.statNeedHelp') }}</span>
-        </div>
-        <div class="gs-div"></div>
-        <div class="gs-item">
-          <span class="gs-val" style="color: var(--text-md);">{{ missingTotal }}</span>
-          <span class="gs-lbl inline-ico"><AppIcon name="person-remove" :size="13" style="color: var(--text-lo);" /> {{ $t('home.statMissing') }}</span>
-        </div>
-        <div class="gs-arrow no-print"><AppIcon name="chevron-forward" :size="14" /></div>
-      </RouterLink>
+      </form>
+
+      <div class="stats-group">
+        <RouterLink to="/status" class="global-stats" title="View full status breakdown">
+          <div class="gs-item">
+            <span class="gs-val" style="color: var(--text-hi);">{{ stats.total }}</span>
+            <span class="gs-lbl inline-ico"><AppIcon name="list" :size="13" style="color: var(--text-lo);" /> {{ $t('home.statReports') }}</span>
+          </div>
+          <div class="gs-div"></div>
+          <div class="gs-item">
+            <span class="gs-val" style="color: var(--safe);">{{ stats.safe }}</span>
+            <span class="gs-lbl inline-ico"><AppIcon name="checkmark-circle" :size="13" style="color: var(--safe);" /> {{ $t('home.statSafe') }}</span>
+          </div>
+          <div class="gs-div"></div>
+          <div class="gs-item">
+            <span class="gs-val" style="color: var(--injured);">{{ stats.injured }}</span>
+            <span class="gs-lbl inline-ico"><AppIcon name="medkit" :size="13" style="color: var(--injured);" /> {{ $t('home.statInjured') }}</span>
+          </div>
+          <div class="gs-div"></div>
+          <div class="gs-item">
+            <span class="gs-val" style="color: var(--need-help);">{{ stats.need_help }}</span>
+            <span class="gs-lbl inline-ico"><AppIcon name="alert-circle" :size="13" style="color: var(--need-help);" /> {{ $t('home.statNeedHelp') }}</span>
+          </div>
+          <div class="gs-div"></div>
+          <div class="gs-item">
+            <span class="gs-val" style="color: var(--missing);">{{ missingTotal }}</span>
+            <span class="gs-lbl inline-ico"><AppIcon name="person-remove" :size="13" style="color: var(--missing);" /> {{ $t('home.statMissing') }}</span>
+          </div>
+          <div class="gs-arrow"><AppIcon name="chevron-forward" :size="14" /></div>
+        </RouterLink>
+        <div class="stats-scope-note">{{ $t('home.statsScopeNote') }}</div>
+      </div>
 
       <div v-if="disasters.length > 0" class="section-block">
         <div class="section-hd">
@@ -152,7 +192,7 @@ onUnmounted(() => { offStats?.(); offAlert?.(); });
           <span class="section-count">{{ filteredDisasters.length }}</span>
         </div>
 
-        <div v-if="availableTypes.length > 1" class="ds-filters no-print">
+        <div v-if="availableTypes.length > 1" class="ds-filters">
           <button class="ds-chip" :class="{ on: typeFilter === 'all' }" @click="typeFilter = 'all'">{{ $t('home.filterAll') }}</button>
           <button
             v-for="ty in availableTypes"
@@ -178,10 +218,10 @@ onUnmounted(() => { offStats?.(); offAlert?.(); });
                 <span class="inline-ico"><AppIcon name="navigate" :size="12" /> {{ d.radius_km }} km</span>
                 <span class="inline-ico"><AppIcon name="time" :size="12" /> {{ $t('home.lastUpdated') }} {{ lastUpdatedText(d) }}</span>
               </div>
-              <div class="zone-actions no-print">
-                <RouterLink :to="`/report?disaster_id=${d.id}`" class="dc-btn dc-btn-report">{{ $t('home.reportStatus') }}</RouterLink>
-                <RouterLink :to="`/family?disaster_id=${d.id}`" class="dc-btn dc-btn-find">{{ $t('home.findSomeone') }}</RouterLink>
+              <div class="zone-actions">
+                <RouterLink :to="`/family?disaster_id=${d.id}`" class="dc-btn dc-btn-primary">{{ $t('home.findSomeone') }}</RouterLink>
                 <RouterLink :to="`/shelters?disaster_id=${d.id}`" class="dc-btn dc-btn-shelter">{{ $t('home.shelters') }}</RouterLink>
+                <RouterLink :to="`/report?disaster_id=${d.id}`" class="dc-btn dc-btn-secondary">{{ $t('home.reportStatus') }}</RouterLink>
               </div>
             </div>
           </div>
@@ -208,126 +248,138 @@ onUnmounted(() => { offStats?.(); offAlert?.(); });
   padding: var(--sp-5);
 }
 
-/* Master Scoped Layout Colors */
-.resp-shell {
-  --resp-teal-header:   #2a706d;
-  --resp-teal-accent:   #0f766e;
-  --resp-teal-action:   #034e4b;
-  --resp-accent-dim:    #f2f8f7;
-  --resp-accent-border: #99cbc8;
-  --resp-accent-text:   #044e4b;
-}
-
 /* Page Header and Titles */
 .ds-header { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); flex-wrap: wrap; }
 .ds-header h1 { font-size: 26px; font-weight: 700; color: var(--text-hi); margin: 0; }
-.ds-header-actions { display: flex; align-items: center; gap: var(--sp-3); }
-
-.ds-status-chip {
-  display: inline-flex; align-items: center; gap: 6px;
-  font-size: 12px; font-weight: 700; color: #ffffff;
-  background: var(--resp-teal-action); border: 1px solid var(--resp-teal-action);
-  padding: 4px 10px; border-radius: 2px; text-transform: uppercase; letter-spacing: 0.03em;
-}
-.ds-status-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 
 /* Control Buttons */
-.btn-teal-action {
-  background: var(--resp-teal-action);
+.btn-pine-action {
+  background: var(--gov-blue);
   color: #ffffff; border: none;
-  padding: var(--sp-2) var(--sp-4);
+  padding: 0 var(--sp-4);
+  height: 38px;
   font-size: 13px; font-weight: 600;
-  border-radius: var(--radius-sm, 4px);
-  cursor: pointer; display: inline-flex; align-items: center; gap: var(--sp-2);
+  border-radius: var(--radius-sm);
+  cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
+  white-space: nowrap;
 }
-.btn-teal-action:hover { background: var(--resp-teal-accent); }
+.btn-pine-action:hover { background: var(--accent-hover); }
 
 .btn-secondary-outline {
-  background: #ffffff; color: var(--text-md);
-  border: 1px solid var(--border-line, #cbd5e1);
+  background: var(--bg-panel); color: var(--text-md);
+  border: 1px solid var(--border-strong);
   padding: var(--sp-2) var(--sp-4);
   font-size: 13px; font-weight: 500;
-  border-radius: var(--radius-sm, 4px); cursor: pointer;
+  border-radius: var(--radius-sm); cursor: pointer;
 }
-.btn-secondary-outline:hover { background: #f8fafc; border-color: var(--text-lo); }
+.btn-secondary-outline:hover { background: var(--bg-raised); border-color: var(--text-lo); }
 
 /* Status Ribbon */
 .status-ribbon {
   display: flex; align-items: center; gap: var(--sp-3);
-  padding: var(--sp-3) var(--sp-4); border-radius: var(--radius-sm, 4px);
-  font-size: 13.5px; font-weight: 500; border: 1px solid var(--border-line, #cbd5e1);
+  padding: var(--sp-3) var(--sp-4); border-radius: var(--radius-sm);
+  font-size: 13.5px; font-weight: 500; border: 1px solid var(--border-strong);
 }
-.ribbon-active  { background: var(--resp-teal-action); border-color: var(--resp-teal-action); color: #ffffff; }
-.ribbon-clear   { background: var(--resp-accent-dim); border-color: var(--resp-accent-border); color: var(--resp-accent-text); }
+.ribbon-active  { background: var(--accent-hover); border-color: var(--accent-hover); color: #ffffff; }
+.ribbon-clear   { background: var(--gov-blue-dim); border-color: var(--gov-blue-border); color: var(--gov-blue-text); }
 .ribbon-text    { flex: 1; }
-.ribbon-cta     { padding: var(--sp-1) var(--sp-3); background: #ffffff; color: var(--resp-teal-action); border-radius: 2px; font-size: 12px; font-weight: 700; text-decoration: none; }
-.ribbon-cta:hover { background: var(--resp-accent-dim); }
+.ribbon-cta     { padding: var(--sp-1) var(--sp-3); background: #ffffff; color: var(--gov-blue-text); border-radius: 2px; font-size: 12px; font-weight: 700; text-decoration: none; white-space: nowrap; }
+.ribbon-cta:hover { background: var(--gov-blue-dim); }
+
+/* Quick Family Search Card */
+.quick-find-card {
+  display: flex; flex-direction: column; gap: var(--sp-3);
+  padding: var(--sp-4); background: var(--bg-panel);
+  border: 1px solid var(--gov-blue-border);
+  border-left: 3px solid var(--gov-blue);
+  border-radius: var(--radius-sm);
+}
+.qf-head { display: flex; flex-direction: column; gap: 2px; }
+.qf-title { font-size: 14px; font-weight: 700; color: var(--gov-blue-text); }
+.qf-sub { font-size: 12.5px; color: var(--text-lo); margin: 0; }
+.qf-row { display: flex; gap: var(--sp-2); }
+.qf-input-wrap {
+  flex: 1; display: flex; align-items: center; gap: var(--sp-2);
+  height: 38px; padding: 0 var(--sp-3);
+  background: var(--bg-canvas); border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+}
+.qf-input-wrap:focus-within { border-color: var(--gov-blue); background: var(--bg-panel); }
+.qf-input {
+  flex: 1; border: none; background: transparent; outline: none;
+  font-size: 13.5px; color: var(--text-hi); min-width: 0;
+}
 
 /* Global Stats Panel Grid */
+.stats-group { display: flex; flex-direction: column; gap: 6px; }
 .global-stats {
   display: flex; align-items: center; justify-content: space-around;
-  padding: var(--sp-4); background: #ffffff; border: 1px solid var(--border-line, #cbd5e1);
-  border-radius: var(--radius-sm, 4px); text-decoration: none; cursor: pointer;
-  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.02); gap: var(--sp-2);
+  padding: var(--sp-4); background: var(--bg-panel); border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm); text-decoration: none; cursor: pointer;
+  gap: var(--sp-2);
 }
-.global-stats:hover { border-color: var(--resp-teal-accent); }
+.global-stats:hover { border-color: var(--gov-blue); }
 .gs-item  { display: flex; flex-direction: column; align-items: center; gap: var(--sp-1); flex-shrink: 0; }
-.gs-val   { font-size: 24px; font-weight: 700; line-height: 1; }
+.gs-val   { font-size: 24px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; font-family: var(--font-mono); }
 .gs-lbl   { font-size: 11px; color: var(--text-lo); font-weight: 600; text-transform: uppercase; }
-.gs-div   { width: 1px; height: 34px; background: var(--border-line, #cbd5e1); }
+.gs-div   { width: 1px; height: 34px; background: var(--border-line); }
 .gs-arrow { color: var(--text-lo); }
+.stats-scope-note { font-size: 11.5px; color: var(--text-lo); text-align: right; }
 
-/* Filter Horizontal Dark Teal Row */
+/* Filter Horizontal Pine Row */
 .ds-filters {
-  display: flex; gap: var(--sp-1);
-  background: var(--resp-teal-header);
-  border-radius: var(--radius-sm, 4px); padding: 4px 8px;
+  display: flex; gap: var(--sp-1); flex-wrap: wrap;
+  background: var(--gov-blue);
+  border-radius: var(--radius-sm); padding: 4px 8px;
 }
 .ds-chip {
   display: inline-flex; align-items: center; gap: 6px;
   height: 34px; padding: 0 var(--sp-3); background: transparent;
   border: none; border-bottom: 3px solid transparent;
-  font-size: 13px; font-weight: 500; color: #d5e0f0; cursor: pointer;
+  font-size: 13px; font-weight: 500; color: #d5ebe9; cursor: pointer;
 }
 .ds-chip:hover { color: #ffffff; }
-.ds-chip.on { font-weight: 700; color: #ffffff; border-bottom-color: #ffffff; background: rgba(255, 255, 255, 0.1); }
+.ds-chip.on { font-weight: 700; color: #ffffff; border-bottom-color: #ffffff; background: rgba(255, 255, 255, 0.12); }
 
 /* Zone Records Sheets */
 .section-block { display: flex; flex-direction: column; gap: var(--sp-3); }
+.section-hd { display: flex; align-items: center; gap: var(--sp-2); }
 .section-title { font-size: 16px; font-weight: 700; color: var(--text-hi); margin: 0; }
-.section-count { display: inline-flex; align-items: center; justify-content: center; background: var(--resp-teal-accent); color: white; padding: 2px 6px; font-size: 11px; font-weight: 700; border-radius: 10px; }
+.section-count { display: inline-flex; align-items: center; justify-content: center; background: var(--gov-blue); color: white; padding: 2px 7px; font-size: 11px; font-weight: 700; border-radius: 10px; font-family: var(--font-mono); }
 .zone-list { display: flex; flex-direction: column; gap: var(--sp-2); }
 .zone-row {
-  display: flex; gap: var(--sp-4); background: #ffffff;
-  border: 1px solid var(--border-line, #cbd5e1);
-  border-radius: var(--radius-sm, 4px); padding: var(--sp-4);
+  display: flex; gap: var(--sp-4); background: var(--bg-panel);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm); padding: var(--sp-4);
 }
-.zone-icon { display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; background: #f1f5f9; color: var(--resp-teal-accent); border-radius: 4px; }
+.zone-icon { display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; background: var(--gov-blue-dim); color: var(--gov-blue); border-radius: 4px; flex-shrink: 0; }
 .zone-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
-.zone-title-row { display: flex; align-items: center; justify-content: space-between; }
+.zone-title-row { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); }
 .zone-name { font-size: 15px; font-weight: 700; color: var(--text-hi); }
 .zone-loc  { font-size: 13.5px; color: var(--text-md); }
-.zone-meta { display: flex; gap: var(--sp-4); font-size: 12px; color: var(--text-lo); }
-.zone-actions { display: flex; gap: var(--sp-2); margin-top: var(--sp-2); }
+.zone-meta { display: flex; gap: var(--sp-4); font-size: 12px; color: var(--text-lo); flex-wrap: wrap; }
+.zone-actions { display: flex; gap: var(--sp-2); margin-top: var(--sp-2); flex-wrap: wrap; }
 
 /* Action Links */
-.dc-btn { flex: 1; padding: 8px var(--sp-2); text-align: center; border-radius: 4px; font-size: 12.5px; font-weight: 600; text-decoration: none; }
-.dc-btn-report { background: var(--resp-teal-action); color: #ffffff; }
-.dc-btn-report:hover { background: var(--resp-teal-accent); }
-.dc-btn-find { background: #ffffff; color: var(--text-md); border: 1px solid var(--border-line, #cbd5e1); }
-.dc-btn-find:hover { background: #f8fafc; }
-.dc-btn-shelter { background: var(--resp-accent-dim); color: var(--resp-accent-text); border: 1px solid var(--resp-accent-border); }
+.dc-btn { flex: 1; min-width: 110px; padding: 8px var(--sp-2); text-align: center; border-radius: var(--radius-sm); font-size: 12.5px; font-weight: 600; text-decoration: none; }
+.dc-btn-primary { background: var(--gov-blue); color: #ffffff; }
+.dc-btn-primary:hover { background: var(--accent-hover); }
+.dc-btn-secondary { background: var(--bg-panel); color: var(--text-md); border: 1px solid var(--border-strong); }
+.dc-btn-secondary:hover { background: var(--bg-raised); }
+.dc-btn-shelter { background: var(--gov-blue-dim); color: var(--gov-blue-text); border: 1px solid var(--gov-blue-border); }
+.dc-btn-shelter:hover { background: #e2f2f0; }
 
-/* Severity Scale System badges */
-/* Severity = monochrome system tag; the SEV label carries the meaning, not colour. */
-.dc-sev { padding: 2px 8px; border-radius: 2px; font-size: 11px; font-weight: 700; text-transform: uppercase; font-family: var(--font-mono); letter-spacing: 0.02em; border: 1px solid #cbd5e1; }
+/* Severity Scale System badges — neutral monochrome system tag */
+.dc-sev { padding: 2px 8px; border-radius: 2px; font-size: 11px; font-weight: 700; text-transform: uppercase; font-family: var(--font-mono); letter-spacing: 0.02em; border: 1px solid var(--border-strong); }
 .sev-extreme,
 .sev-severe,
 .sev-moderate,
-.sev-minor { background: #f1f5f9; color: var(--text-hi); }
+.sev-minor { background: var(--bg-raised); color: var(--text-hi); }
 
-@media print {
-  .no-print { display: none !important; }
-  .zone-row { box-shadow: none; break-inside: avoid; }
+@media (max-width: 600px) {
+  .home { padding: var(--sp-3); }
+  .qf-row { flex-direction: column; }
+  .global-stats { flex-wrap: wrap; gap: var(--sp-3); }
+  .gs-div { display: none; }
 }
 </style>

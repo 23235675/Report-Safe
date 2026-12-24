@@ -376,7 +376,7 @@ export default function FamilyScreen(): React.JSX.Element {
                 <Text style={FS.cardMeta} numberOfLines={1}>
                   {r.phone_masked ? r.phone_masked : ''}
                   {has
-                    ? `${r.phone_masked ? ' · ' : ''}${r.updated_at ? relativeTime(r.updated_at, t) : t('time.updated')}${r.coarse_lat != null ? ` · ~${r.coarse_lat.toFixed(2)}, ${r.coarse_lng?.toFixed(2)}` : ''}`
+                    ? `${r.phone_masked ? ' · ' : ''}${r.updated_at ? relativeTime(r.updated_at, t) : t('time.updated')}${(r.fuzzy_lat ?? r.coarse_lat) != null ? ` · ~${(r.fuzzy_lat ?? r.coarse_lat)!.toFixed(3)}, ${(r.fuzzy_lng ?? r.coarse_lng)?.toFixed(3)} (500m)` : ''}`
                     : `${r.phone_masked ? ' · ' : ''}${t('family.noStatusYet')}`}
                   {r.reported_by === 'family' ? `  · ${t('family.via', { name: r.reporter_name || t('family.familyMember') })}` : ''}
                 </Text>

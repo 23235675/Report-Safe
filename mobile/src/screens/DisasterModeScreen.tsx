@@ -8,8 +8,9 @@ import { Ionicons } from '@expo/vector-icons';
 import { submitReport } from '../services/syncService';
 import type { PendingReport, ReportStatus, Disaster } from '../api/apiClient';
 import { userStorage } from '../db/userStorage';
+import { useDisasterMode } from '../context/DisasterModeContext';
 import { useTranslation } from '../i18n';
-import { resolveLocation } from '../utils/location';
+import { resolveLocationWithSource } from '../utils/location';
 import {
   C, R, SHADOW, STATUS_ICON, DISASTER_ICON,
 } from '../theme';
@@ -21,6 +22,15 @@ const SAFETY_OPTIONS: { value: ReportStatus; subKey: string }[] = [
   { value: 'safe',      subKey: 'disasterMode.subSafe' },
   { value: 'injured',   subKey: 'disasterMode.subInjured' },
   { value: 'need_help', subKey: 'disasterMode.subNeedHelp' },
+];
+
+/** Optional 1-tap situation chips for CASE_1 / CASE_2 (structured medical_notes for Axis A & 2.5D heatmap). */
+const SITUATION_CHIPS: { key: string; labelKey: string; token: string }[] = [
+  { key: 'smoke',     labelKey: 'posture.tagSmoke',     token: '濃煙 (smoke)' },
+  { key: 'fire',      labelKey: 'posture.tagFire',      token: '明火 (fire)' },
+  { key: 'trapped',   labelKey: 'posture.tagTrapped',   token: '受困 (trapped)' },
+  { key: 'injured',   labelKey: 'posture.tagInjured',   token: '受傷 (injured)' },
+  { key: 'breathing', labelKey: 'posture.tagBreathing', token: '呼吸困難 (breathing difficulty)' },
 ];
 
 function readProfile(): { name: string; phone: string | null } {
@@ -47,12 +57,22 @@ interface Props {
  */
 export default function DisasterModeScreen({ disaster, onReported }: Props): React.JSX.Element {
   const { t, statusLabel, severityLabel, disasterTypeLabel } = useTranslation();
+  const { connected } = useDisasterMode();
   const profile = readProfile();
-  const [name,       setName]       = useState(profile.name);
-  const [submitting, setSubmitting] = useState<ReportStatus | null>(null);
-  const [error,      setError]      = useState<string | null>(null);
+  const [name,          setName]          = useState(profile.name);
+  const [floor,         setFloor]         = useState('');
+  const [selectedChips, setSelectedChips] = useState<string[]>([]);
+  const [submitting,    setSubmitting]    = useState<ReportStatus | null>(null);
+  const [error,         setError]         = useState<string | null>(null);
 
   const disasterType = disasterTypeLabel(disaster.type) || 'Disaster';
+  const posture = disaster.public_posture ?? null;
+  const isDegradedOffline = posture?.connectivity === 'DEGRADED_OFFLINE' || !connected;
+  const isNonLethal = posture?.life_threat === false;
+
+  function toggleChip(key: string): void {
+    setSelectedChips((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
+  }
 
   async function report(status: ReportStatus): Promise<void> {
     if (!name.trim()) {
@@ -62,14 +82,19 @@ export default function DisasterModeScreen({ disaster, onReported }: Props): Rea
     setError(null);
     setSubmitting(status);
     try {
-      const loc = await resolveLocation();
+      const loc = await resolveLocationWithSource();
+      const chipNotes = selectedChips
+        .map((k) => SITUATION_CHIPS.find((c) => c.key === k)?.token)
+        .filter((v): v is string => Boolean(v));
       const report: PendingReport = {
         id:            randomUUID(),
         name:          name.trim(),
         status,
         lat:           loc.lat,
         lng:           loc.lng,
-        medical_notes: null,
+        location_precision: loc.source,
+        floor:         floor.trim() || null,
+        medical_notes: chipNotes.length > 0 ? chipNotes.join(', ') : null,
         phone:         profile.phone,
         personal_id:   null,
         created_at:    Date.now(),
@@ -93,22 +118,24 @@ export default function DisasterModeScreen({ disaster, onReported }: Props): Rea
   return (
     <SafeAreaView style={S.safe} edges={['top', 'bottom']}>
       <ScrollView contentContainerStyle={S.container} keyboardShouldPersistTaps="handled">
-        {/* Alert banner */}
-        <View style={S.alertBadge}>
-          <Ionicons name="warning" size={16} color={C.textInv} />
-          <Text style={S.alertBadgeText}>{t('disasterMode.emergencyBadge')}</Text>
-        </View>
-
-        {/* Disaster summary */}
+        {/* Compact Disaster Header — keeps 3 life-safety actions above the fold */}
         <View style={S.hero}>
-          <View style={S.heroIcon}>
-            <Ionicons
-              name={(DISASTER_ICON[disaster.type?.toLowerCase()] ?? 'alert-circle') as any}
-              size={34}
-              color={C.critical}
-            />
+          <View style={S.heroTopRow}>
+            <View style={S.heroIcon}>
+              <Ionicons
+                name={(DISASTER_ICON[disaster.type?.toLowerCase()] ?? 'alert-circle') as any}
+                size={24}
+                color={C.critical}
+              />
+            </View>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <View style={S.alertBadgeInline}>
+                <Ionicons name="warning" size={12} color={C.textInv} />
+                <Text style={S.alertBadgeText}>{t('disasterMode.emergencyBadge')}</Text>
+              </View>
+              <Text style={S.heroTitle} numberOfLines={2}>{t('disasterMode.inYourArea', { type: disasterType })}</Text>
+            </View>
           </View>
-          <Text style={S.heroTitle}>{t('disasterMode.inYourArea', { type: disasterType })}</Text>
           <View style={S.heroMetaRow}>
             <View style={S.heroChip}>
               <Text style={S.heroChipText}>{severityLabel(disaster.severity)}</Text>
@@ -119,15 +146,30 @@ export default function DisasterModeScreen({ disaster, onReported }: Props): Rea
             </View>
           </View>
           {disaster.description ? (
-            <Text style={S.heroDesc}>{disaster.description}</Text>
+            <Text style={S.heroDesc} numberOfLines={2}>{disaster.description}</Text>
           ) : null}
         </View>
 
-        {/* Prompt */}
-        <Text style={S.prompt}>{t('disasterMode.prompt')}</Text>
-        <Text style={S.promptSub}>
-          {t('disasterMode.promptSub')}
-        </Text>
+        {/* Adaptive 2×2 Posture Banners (FR-9.4) */}
+        {isDegradedOffline ? (
+          <View style={S.offlineBanner}>
+            <Ionicons name="cloud-offline" size={18} color={C.awaiting} style={{ marginTop: 1 }} />
+            <View style={{ flex: 1 }}>
+              <Text style={S.offlineTitle}>{t('posture.offlineTitle')}</Text>
+              <Text style={S.offlineBody}>{t('posture.offlineBody')}</Text>
+            </View>
+          </View>
+        ) : null}
+
+        {isNonLethal ? (
+          <View style={S.calmBanner}>
+            <Ionicons name="information-circle" size={18} color={C.govBlue} style={{ marginTop: 1 }} />
+            <View style={{ flex: 1 }}>
+              <Text style={S.calmTitle}>{t('posture.calmTitle')}</Text>
+              <Text style={S.calmBody}>{t('posture.calmBody')}</Text>
+            </View>
+          </View>
+        ) : null}
 
         {/* Name */}
         <Text style={S.fieldLabel}>{t('disasterMode.yourName')}</Text>
@@ -148,34 +190,82 @@ export default function DisasterModeScreen({ disaster, onReported }: Props): Rea
           </View>
         ) : null}
 
-        {/* Safety actions */}
-        <Text style={[S.fieldLabel, { marginTop: 20 }]}>{t('disasterMode.iAmCurrently')}</Text>
+        {/* Safety actions — high-contrast semantic differentiation directly in thumb zone */}
+        <Text style={[S.fieldLabel, { marginTop: 14 }]}>{t('disasterMode.iAmCurrently')}</Text>
         {SAFETY_OPTIONS.map((opt) => {
           const busy = submitting === opt.value;
           const disabled = submitting !== null;
+          const isSafe = opt.value === 'safe';
+          const isCritical = opt.value === 'need_help';
+          const isInjured = opt.value === 'injured';
+          const actionStyle = isCritical
+            ? S.actionCritical
+            : isSafe
+              ? S.actionSafe
+              : S.actionInjured;
+          const iconBg = isCritical
+            ? 'rgba(255,255,255,0.2)'
+            : isSafe
+              ? C.safeDim
+              : C.injuredDim;
+          const iconColor = isCritical ? C.textInv : isSafe ? C.safe : C.injured;
+          const labelColor = isCritical ? C.textInv : isSafe ? C.safe : C.injured;
+          const subColor = isCritical ? 'rgba(255,255,255,0.88)' : C.textMd;
+          const chevColor = isCritical ? C.textInv : isInjured ? C.injured : C.safe;
           return (
             <TouchableOpacity
               key={opt.value}
-              style={[S.action, disabled && !busy && S.actionDimmed]}
+              style={[S.action, actionStyle, disabled && !busy && S.actionDimmed]}
               onPress={() => report(opt.value)}
               disabled={disabled}
               activeOpacity={0.85}
             >
-              <View style={S.actionIcon}>
+              <View style={[S.actionIcon, { backgroundColor: iconBg }]}>
                 {busy ? (
-                  <ActivityIndicator color={C.textMd} />
+                  <ActivityIndicator color={iconColor} />
                 ) : (
-                  <Ionicons name={(STATUS_ICON[opt.value] ?? 'ellipse') as any} size={26} color={C.textMd} />
+                  <Ionicons name={(STATUS_ICON[opt.value] ?? 'ellipse') as any} size={26} color={iconColor} />
                 )}
               </View>
               <View style={{ flex: 1 }}>
-                <Text style={S.actionLabel}>{statusLabel(opt.value)}</Text>
-                <Text style={S.actionSub}>{t(opt.subKey)}</Text>
+                <Text style={[S.actionLabel, { color: labelColor }]}>{statusLabel(opt.value)}</Text>
+                <Text style={[S.actionSub, { color: subColor }]}>{t(opt.subKey)}</Text>
               </View>
-              <Ionicons name="chevron-forward" size={20} color={C.textLo} />
+              <Ionicons name="chevron-forward" size={20} color={chevColor} />
             </TouchableOpacity>
           );
         })}
+
+        {/* Optional compact floor + 1-tap hazard/medical chips (below primary 1-tap actions so SOS/Safe stay above fold) */}
+        {!isNonLethal ? (
+          <View style={S.optionalWrap}>
+            <Text style={S.fieldLabel}>{t('posture.optionalDetails')}</Text>
+            <TextInput
+              style={S.inputCompact}
+              value={floor}
+              onChangeText={setFloor}
+              placeholder={t('posture.floorPlaceholder')}
+              placeholderTextColor={C.textLo}
+              editable={submitting === null}
+            />
+            <View style={S.chipRow}>
+              {SITUATION_CHIPS.map((chip) => {
+                const active = selectedChips.includes(chip.key);
+                return (
+                  <TouchableOpacity
+                    key={chip.key}
+                    style={[S.chip, active && S.chipActive]}
+                    onPress={() => toggleChip(chip.key)}
+                    disabled={submitting !== null}
+                    activeOpacity={0.8}
+                  >
+                    <Text style={[S.chipText, active && S.chipTextActive]}>{t(chip.labelKey)}</Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          </View>
+        ) : null}
 
         <View style={S.reassure}>
           <Ionicons name="lock-closed" size={13} color={C.textLo} />
@@ -190,42 +280,41 @@ export default function DisasterModeScreen({ disaster, onReported }: Props): Rea
 
 const S = StyleSheet.create({
   safe:      { flex: 1, backgroundColor: C.bgCanvas },
-  container: { padding: 20, paddingBottom: 36 },
+  container: { padding: 16, paddingBottom: 32 },
 
-  alertBadge: {
-    flexDirection: 'row', alignItems: 'center', alignSelf: 'center', gap: 6,
-    backgroundColor: C.critical, paddingHorizontal: 12, paddingVertical: 6,
-    borderRadius: R.pill, marginBottom: 20,
+  alertBadgeInline: {
+    flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: 5,
+    backgroundColor: C.critical, paddingHorizontal: 8, paddingVertical: 3,
+    borderRadius: R.sm, marginBottom: 4,
   },
-  alertBadgeText: { color: C.textInv, fontSize: 11, fontWeight: '800', letterSpacing: 0.8 },
+  alertBadgeText: { color: C.textInv, fontSize: 10, fontWeight: '800', letterSpacing: 0.7 },
 
   hero: {
-    alignItems: 'center', padding: 20, borderRadius: R.md,
+    padding: 14, borderRadius: R.md,
     backgroundColor: C.bgPanel, borderWidth: 1, borderColor: C.criticalBorder,
-    marginBottom: 24, ...SHADOW.card,
+    borderLeftWidth: 4, borderLeftColor: C.critical,
+    marginBottom: 14, ...SHADOW.card,
   },
+  heroTopRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   heroIcon: {
-    width: 72, height: 72, borderRadius: 36, backgroundColor: C.criticalDim,
-    alignItems: 'center', justifyContent: 'center', marginBottom: 14,
-    borderWidth: 2, borderColor: C.criticalBorder,
+    width: 46, height: 46, borderRadius: R.md, backgroundColor: C.criticalDim,
+    alignItems: 'center', justifyContent: 'center',
+    borderWidth: 1, borderColor: C.criticalBorder, flexShrink: 0,
   },
-  heroTitle:   { fontSize: 22, fontWeight: '800', color: C.textHi, textAlign: 'center' },
-  heroMetaRow: { flexDirection: 'row', gap: 8, marginTop: 12 },
+  heroTitle:   { fontSize: 18, fontWeight: '800', color: C.textHi },
+  heroMetaRow: { flexDirection: 'row', gap: 8, marginTop: 10 },
   heroChip: {
     flexDirection: 'row', alignItems: 'center', gap: 4,
-    paddingHorizontal: 10, paddingVertical: 5, borderRadius: R.pill,
+    paddingHorizontal: 8, paddingVertical: 3, borderRadius: R.sm,
     backgroundColor: C.bgRaised, borderWidth: 1, borderColor: C.border,
   },
-  heroChipText: { fontSize: 12, fontWeight: '700', color: C.textMd },
-  heroDesc:     { fontSize: 14, color: C.textMd, textAlign: 'center', lineHeight: 20, marginTop: 14 },
+  heroChipText: { fontSize: 11, fontWeight: '700', color: C.textMd },
+  heroDesc:     { fontSize: 13, color: C.textMd, lineHeight: 18, marginTop: 8 },
 
-  prompt:    { fontSize: 17, fontWeight: '700', color: C.textHi, textAlign: 'center' },
-  promptSub: { fontSize: 13, color: C.textLo, textAlign: 'center', lineHeight: 19, marginTop: 6, marginBottom: 20 },
-
-  fieldLabel: { fontSize: 12, fontWeight: '700', letterSpacing: 0.5, color: C.textMd, marginBottom: 7 },
+  fieldLabel: { fontSize: 12, fontWeight: '700', letterSpacing: 0.5, color: C.textMd, marginBottom: 6 },
   input: {
     backgroundColor: C.bgPanel, borderWidth: 1, borderColor: C.borderStrong,
-    borderRadius: R.sm, padding: 14, fontSize: 16, color: C.textHi,
+    borderRadius: R.sm, paddingHorizontal: 14, paddingVertical: 11, fontSize: 16, color: C.textHi,
   },
 
   errorBox: {
@@ -237,9 +326,18 @@ const S = StyleSheet.create({
 
   action: {
     flexDirection: 'row', alignItems: 'center', gap: 14,
-    padding: 14, borderRadius: R.md, borderWidth: 1, marginBottom: 12,
+    padding: 14, borderRadius: R.md, borderWidth: 1.5, marginBottom: 10,
     backgroundColor: C.bgPanel, borderColor: C.borderStrong,
     ...SHADOW.card,
+  },
+  actionSafe: {
+    backgroundColor: C.bgPanel, borderColor: C.safe, borderLeftWidth: 5,
+  },
+  actionInjured: {
+    backgroundColor: C.injuredDim, borderColor: C.injured, borderLeftWidth: 5,
+  },
+  actionCritical: {
+    backgroundColor: C.critical, borderColor: C.critical,
   },
   actionDimmed: { opacity: 0.45 },
   actionIcon: {
@@ -254,4 +352,34 @@ const S = StyleSheet.create({
     marginTop: 12, paddingHorizontal: 4,
   },
   reassureText: { flex: 1, fontSize: 12, color: C.textLo, lineHeight: 17 },
+
+  offlineBanner: {
+    flexDirection: 'row', alignItems: 'flex-start', gap: 10,
+    padding: 13, borderRadius: R.md, marginBottom: 14,
+    backgroundColor: C.awaitingDim, borderWidth: 1, borderColor: C.awaitingBorder,
+  },
+  offlineTitle: { fontSize: 13, fontWeight: '800', color: C.awaiting, marginBottom: 3 },
+  offlineBody:  { fontSize: 12, color: C.textMd, lineHeight: 17 },
+
+  calmBanner: {
+    flexDirection: 'row', alignItems: 'flex-start', gap: 10,
+    padding: 13, borderRadius: R.md, marginBottom: 14,
+    backgroundColor: C.govBlueDim, borderWidth: 1, borderColor: C.govBlue,
+  },
+  calmTitle: { fontSize: 13, fontWeight: '800', color: C.govBlue, marginBottom: 3 },
+  calmBody:  { fontSize: 12, color: C.textMd, lineHeight: 17 },
+
+  optionalWrap: { marginTop: 14 },
+  inputCompact: {
+    backgroundColor: C.bgPanel, borderWidth: 1, borderColor: C.borderStrong,
+    borderRadius: R.sm, paddingHorizontal: 12, paddingVertical: 10, fontSize: 14, color: C.textHi,
+  },
+  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 10 },
+  chip: {
+    paddingHorizontal: 11, paddingVertical: 7, borderRadius: R.pill,
+    backgroundColor: C.bgPanel, borderWidth: 1, borderColor: C.borderStrong,
+  },
+  chipActive: { backgroundColor: C.criticalDim, borderColor: C.critical },
+  chipText: { fontSize: 12, fontWeight: '700', color: C.textMd },
+  chipTextActive: { color: C.critical },
 });

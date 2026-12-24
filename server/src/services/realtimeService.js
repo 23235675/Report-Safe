@@ -1,11 +1,12 @@
 'use strict';
 
 const { Server } = require('socket.io');
-const { SOCKET_EVENTS, GLOBAL_ROOM } = require('../lib/socketEvents');
+const { SOCKET_EVENTS, GLOBAL_ROOM, GOV_ROOM } = require('../lib/socketEvents');
 const { isWithinRadius } = require('../lib/geo');
 const { getStats } = require('./reportStore');
 const { logger } = require('../lib/logger');
 const { corsOptions } = require('../lib/httpSecurity');
+const { getGovToken, timingEqual } = require('../lib/authGuard');
 
 /**
  * Per-process socket→location map.
@@ -18,7 +19,7 @@ const { corsOptions } = require('../lib/httpSecurity');
  * the local socket, not by Redis.  Remote sockets that registered on a different
  * instance are reached via the Socket.IO adapter routing layer.
  */
-const socketLocations = new Map();
+
 
 let statsTimer = null;
 let _io = null;
@@ -61,15 +62,31 @@ function initSocketIO(server, redisPair = null) {
         // loved-one alert when one of its CONFIRMED links is in a disaster zone.
         const userId = typeof payload?.userId === 'string' && payload.userId ? payload.userId : null;
         if (Number.isFinite(lat) && Number.isFinite(lng)) {
-          socketLocations.set(socket.id, { lat, lng, userType, userId });
+          socket.data = { ...(socket.data || {}), lat, lng, userType, userId };
         }
       } catch (err) {
         logger.error('register_location_failed', { error: err.message });
       }
     });
 
+    socket.on(SOCKET_EVENTS.REGISTER_GOV, (payload, ack) => {
+      try {
+        const tok = typeof payload?.token === 'string' ? payload.token.trim() : '';
+        const expected = getGovToken();
+        if (tok && expected && timingEqual(tok, expected)) {
+          socket.join(GOV_ROOM);
+          socket.data = { ...(socket.data || {}), isGov: true };
+          if (typeof ack === 'function') ack({ ok: true });
+          return;
+        }
+        if (typeof ack === 'function') ack({ ok: false, error: 'Unauthorized' });
+      } catch (err) {
+        logger.error('register_gov_failed', { error: err.message });
+        if (typeof ack === 'function') ack({ ok: false, error: 'Unauthorized' });
+      }
+    });
+
     socket.on('disconnect', () => {
-      socketLocations.delete(socket.id);
     });
   });
 
@@ -105,20 +122,60 @@ function initSocketIO(server, redisPair = null) {
  *
  * Single-instance: falls back to iterating socketLocations directly.
  */
+/**
+ * Derive minimal sanitized public posture from a disaster's effective classification.
+ * Never exposes override_drift, breakdown, manual_override, auto_evaluated, or _hysteresis.
+ */
+function buildPublicPosture(classification) {
+  if (!classification || !classification.quadrant) return null;
+  return {
+    quadrant: classification.quadrant,
+    life_threat: Boolean(classification.life_threat),
+    connectivity: classification.connectivity === 'DEGRADED_OFFLINE' ? 'DEGRADED_OFFLINE' : 'ONLINE',
+    updated_at: Number(classification.evaluated_at) || Date.now(),
+  };
+}
+
+/**
+ * Strip internal government command fields from a disaster payload before sending
+ * to public REST callers or mobile sockets (FR-9.1 / NFR-SEC-07).
+ */
+function sanitizeDisasterForPublic(disaster) {
+  if (!disaster || typeof disaster !== 'object') return disaster;
+  const {
+    classification,
+    quadrant_history: _qh,
+    override_drift: _od,
+    breakdown: _bd,
+    manual_override: _mo,
+    auto_evaluated: _ae,
+    _hysteresis: _hy,
+    ...rest
+  } = disaster;
+  return {
+    ...rest,
+    public_posture: buildPublicPosture(classification),
+  };
+}
+
 async function broadcastDisasterAlert(io, disaster) {
   try {
     if (!io || !disaster) return;
     const center = { lat: disaster.lat, lng: disaster.lng };
+    const safeDisaster = sanitizeDisasterForPublic(disaster);
 
     // io.fetchSockets() is async and spans all instances with the Redis adapter.
     const sockets = await io.fetchSockets();
     for (const socket of sockets) {
-      const loc = socketLocations.get(socket.id);
+      const loc = socket.data;
       if (!loc || loc.userType !== 'mobile') continue; // mobile-only personal alert
       if (isWithinRadius(loc, center, disaster.radius_km)) {
-        io.to(socket.id).emit(SOCKET_EVENTS.DISASTER_ALERT, disaster);
+        io.to(socket.id).emit(SOCKET_EVENTS.DISASTER_ALERT, safeDisaster);
       }
     }
+    // Authenticated Gov EOC sockets in GOV_ROOM also receive immediate disaster alerts
+    // so /gov never waits for polling (citizen web sockets remain strictly excluded).
+    io.to(GOV_ROOM).emit(SOCKET_EVENTS.DISASTER_ALERT, safeDisaster);
   } catch (err) {
     logger.error('broadcast_disaster_alert_failed', { error: err.message });
   }
@@ -144,7 +201,7 @@ async function broadcastLovedOneAlert(io, partnerUserIds, payload) {
     const targets = new Set(partnerUserIds);
     const sockets = await io.fetchSockets();
     for (const socket of sockets) {
-      const loc = socketLocations.get(socket.id);
+      const loc = socket.data;
       if (!loc || loc.userType !== 'mobile' || !loc.userId) continue;
       if (targets.has(loc.userId)) {
         io.to(socket.id).emit(SOCKET_EVENTS.LOVED_ONE_ALERT, payload);
@@ -174,7 +231,7 @@ async function broadcastResponderAlert(io, responderUserIds, incident) {
     const targets = new Set(responderUserIds);
     const sockets = await io.fetchSockets();
     for (const socket of sockets) {
-      const loc = socketLocations.get(socket.id);
+      const loc = socket.data;
       if (!loc || loc.userType !== 'mobile' || !loc.userId) continue;
       if (targets.has(loc.userId)) {
         io.to(socket.id).emit(SOCKET_EVENTS.INCIDENT_ALERT, incident);
@@ -198,7 +255,7 @@ async function broadcastIncidentUpdate(io, userIds, payload) {
     const targets = new Set(userIds);
     const sockets = await io.fetchSockets();
     for (const socket of sockets) {
-      const loc = socketLocations.get(socket.id);
+      const loc = socket.data;
       if (!loc || !loc.userId) continue;
       if (targets.has(loc.userId)) {
         io.to(socket.id).emit(SOCKET_EVENTS.INCIDENT_UPDATE, payload);
@@ -262,6 +319,82 @@ function broadcastMissingAlert(io, ids) {
   }
 }
 
+/**
+ * Notify ONLY authenticated government command clients (`GOV_ROOM`) when a
+ * disaster's 2×2 quadrant or override drift changes. Never broadcasts to `GLOBAL_ROOM`.
+ */
+function broadcastQuadrantChanged(io, payload) {
+  try {
+    if (!io || !payload) return;
+    io.to(GOV_ROOM).emit(SOCKET_EVENTS.DISASTER_QUADRANT_CHANGED, payload);
+  } catch (err) {
+    logger.error('broadcast_quadrant_changed_failed', { error: err.message });
+  }
+}
+
+/** Gov-only Level 1 crowd-spike WATCH alert. Never broadcasts to GLOBAL_ROOM. */
+function broadcastSignalWatch(io, payload) {
+  try {
+    if (!io || !payload) return;
+    io.to(GOV_ROOM).emit(SOCKET_EVENTS.SIGNAL_WATCH, payload);
+  } catch (err) {
+    logger.error('broadcast_signal_watch_failed', { error: err.message });
+  }
+}
+
+/** Gov-only Level 2 PENDING_CONFIRM candidate notification. Never broadcasts to GLOBAL_ROOM. */
+function broadcastTriggerCandidate(io, payload) {
+  try {
+    if (!io || !payload) return;
+    io.to(GOV_ROOM).emit(SOCKET_EVENTS.TRIGGER_CANDIDATE, payload);
+  } catch (err) {
+    logger.error('broadcast_trigger_candidate_failed', { error: err.message });
+  }
+}
+
+/** Gov-only Level 3 AUTO_ACTIVATED notification. Never broadcasts to GLOBAL_ROOM. */
+function broadcastSignalAutoActivated(io, payload) {
+  try {
+    if (!io || !payload) return;
+    io.to(GOV_ROOM).emit(SOCKET_EVENTS.SIGNAL_AUTO_ACTIVATED, payload);
+  } catch (err) {
+    logger.error('broadcast_signal_auto_activated_failed', { error: err.message });
+  }
+}
+
+/** Gov-only Phase 3 snapshot & spatiotemporal forecast update. Never broadcasts to GLOBAL_ROOM. */
+function broadcastCrisisForecastUpdated(io, payload) {
+  try {
+    if (!io || !payload) return;
+    io.to(GOV_ROOM).emit(SOCKET_EVENTS.CRISIS_FORECAST_UPDATED, payload);
+  } catch (err) {
+    logger.error('broadcast_crisis_forecast_updated_failed', { error: err.message });
+  }
+}
+
+/** Sanitized public posture change (GLOBAL_ROOM). Never includes override_drift or breakdown. */
+function broadcastPublicPostureChanged(io, payload) {
+  try {
+    if (!io || !payload || !payload.disaster_id) return;
+    io.to(GLOBAL_ROOM).emit(SOCKET_EVENTS.DISASTER_PUBLIC_POSTURE_CHANGED, {
+      disaster_id: payload.disaster_id,
+      public_posture: payload.public_posture || null,
+    });
+  } catch (err) {
+    logger.error('broadcast_public_posture_changed_failed', { error: err.message });
+  }
+}
+
+/** Sanitized +15m preemptive evacuation advisory (GLOBAL_ROOM). Zero PII / scores / population. */
+function broadcastEvacuationAdvisory(io, payload) {
+  try {
+    if (!io || !payload || !payload.disaster_id) return;
+    io.to(GLOBAL_ROOM).emit(SOCKET_EVENTS.DISASTER_EVACUATION_ADVISORY, payload);
+  } catch (err) {
+    logger.error('broadcast_evacuation_advisory_failed', { error: err.message });
+  }
+}
+
 function stopStatsTimer() {
   if (statsTimer) {
     clearInterval(statsTimer);
@@ -271,8 +404,17 @@ function stopStatsTimer() {
 
 module.exports = {
   initSocketIO,
+  buildPublicPosture,
+  sanitizeDisasterForPublic,
   broadcastDisasterAlert,
   broadcastDisasterDeactivated,
+  broadcastPublicPostureChanged,
+  broadcastEvacuationAdvisory,
+  broadcastQuadrantChanged,
+  broadcastSignalWatch,
+  broadcastTriggerCandidate,
+  broadcastSignalAutoActivated,
+  broadcastCrisisForecastUpdated,
   broadcastLovedOneAlert,
   broadcastResponderAlert,
   broadcastIncidentUpdate,
@@ -280,5 +422,4 @@ module.exports = {
   broadcastStats,
   broadcastMissingAlert,
   stopStatsTimer,
-  socketLocations,
 };

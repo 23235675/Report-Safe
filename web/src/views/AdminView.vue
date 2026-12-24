@@ -1,5 +1,6 @@
 <script setup>
-import { ref, computed } from 'vue';
+import { ref, computed, onMounted } from 'vue';
+import { AlertTriangle, Check, ChevronLeft, ChevronRight, Edit3, Plus, RefreshCw, Search, Trash2, X } from 'lucide-vue-next';
 import {
   adminLogin, adminGetStats, adminGetAudit,
   adminListUsers, adminCreateUser, adminUpdateUser, adminDeleteUser,
@@ -7,6 +8,10 @@ import {
   adminListDisasters, adminCreateDisaster, adminUpdateDisaster, adminDeleteDisaster,
   adminListLinks, adminUpdateLink, adminDeleteLink,
   adminListDevices, adminDeleteDevice,
+  adminGetAutoTrigger, adminSetAutoTrigger,
+  adminGetFrontlineAutoTrigger, adminSetFrontlineAutoTrigger,
+  adminGetFrontline, adminListIncidents, adminGetTsp,
+  confirmSignalCandidate, dismissSignalCandidate,
   getAdminToken, getAdminUser, setAdminSession, clearAdminSession,
 } from '../api.js';
 
@@ -27,7 +32,7 @@ async function login() {
     adminToken.value = res.access_token;
     adminUser.value  = res.user;
     loginPass.value  = '';
-    await switchTab('users');
+    await Promise.all([loadEngineSettings(), switchTab('overview')]);
   } catch (e) {
     loginError.value = e.message || 'Login failed';
   } finally {
@@ -46,23 +51,123 @@ function logout() {
 // ── Tab management ────────────────────────────────────────────────────────────
 // Two-letter section codes (no emoji) for a restrained government-console look.
 const TABS = [
+  { id: 'overview',  label: 'Overview',   code: 'OV' },
   { id: 'users',     label: 'Users',      code: 'US' },
   { id: 'reports',   label: 'Reports',    code: 'RP' },
   { id: 'disasters', label: 'Disasters',  code: 'DS' },
+  { id: 'frontline', label: 'Frontline',  code: 'FR' },
+  { id: 'incidents', label: 'Incidents',  code: 'IN' },
+  { id: 'tsp',       label: 'TSP Towers', code: 'TS' },
   { id: 'links',     label: 'Links',      code: 'LK' },
   { id: 'devices',   label: 'Devices',    code: 'DV' },
   { id: 'audit',     label: 'Audit Log',  code: 'AU' },
 ];
 
-const activeTab   = ref('users');
+const activeTab   = ref('overview');
 const loading     = ref(false);
 const error       = ref(null);
 const rows        = ref({});    // { tabId: [] }
 const totals      = ref({});    // { tabId: number }
 const stats       = ref(null);
+const frontlineData = ref({ signals: [], candidates: [] });
+const tspData       = ref({ towers: [], inferred: [] });
+const candidateBusy = ref('');
 const searchQ     = ref('');
 const offset      = ref(0);
 const PAGE        = 100;
+const autoTriggerEnabled          = ref(false);
+const autoTriggerBusy             = ref(false);
+const frontlineAutoTriggerEnabled = ref(true);
+const frontlineAutoTriggerBusy    = ref(false);
+const pendingEngineToggle         = ref(null); // { engine: 'hko' | 'frontline', nextEnabled: boolean }
+
+async function loadAutoTrigger() {
+  try {
+    const res = await adminGetAutoTrigger();
+    autoTriggerEnabled.value = Boolean(res?.enabled);
+  } catch { /* ignore */ }
+}
+
+async function loadFrontlineAutoTrigger() {
+  try {
+    const res = await adminGetFrontlineAutoTrigger();
+    frontlineAutoTriggerEnabled.value = res?.enabled !== undefined ? Boolean(res.enabled) : true;
+  } catch { /* ignore */ }
+}
+
+async function loadEngineSettings() {
+  await Promise.all([loadAutoTrigger(), loadFrontlineAutoTrigger()]);
+}
+
+function requestEngineToggle(engine, nextEnabled) {
+  pendingEngineToggle.value = { engine, nextEnabled: Boolean(nextEnabled) };
+}
+
+async function confirmEngineToggle() {
+  if (!pendingEngineToggle.value) return;
+  const { engine, nextEnabled } = pendingEngineToggle.value;
+  error.value = null;
+  if (engine === 'hko') {
+    autoTriggerBusy.value = true;
+    try {
+      const res = await adminSetAutoTrigger(nextEnabled);
+      autoTriggerEnabled.value = Boolean(res?.enabled);
+      pendingEngineToggle.value = null;
+      if (activeTab.value === 'overview') await loadTab('overview');
+    } catch (e) {
+      error.value = e.message || 'Failed to update HKO auto-trigger setting';
+    } finally {
+      autoTriggerBusy.value = false;
+    }
+  } else {
+    frontlineAutoTriggerBusy.value = true;
+    try {
+      const res = await adminSetFrontlineAutoTrigger(nextEnabled);
+      frontlineAutoTriggerEnabled.value = Boolean(res?.enabled);
+      pendingEngineToggle.value = null;
+      if (activeTab.value === 'overview' || activeTab.value === 'frontline') {
+        await loadTab(activeTab.value);
+      }
+    } catch (e) {
+      error.value = e.message || 'Failed to update Frontline auto-trigger setting';
+    } finally {
+      frontlineAutoTriggerBusy.value = false;
+    }
+  }
+}
+
+async function handleConfirmCandidate(cand) {
+  candidateBusy.value = cand.id;
+  error.value = null;
+  try {
+    await confirmSignalCandidate(cand.id, {}, adminToken.value);
+    await loadTab('frontline');
+  } catch (e) {
+    error.value = e.message || 'Failed to confirm candidate';
+  } finally {
+    candidateBusy.value = '';
+  }
+}
+
+async function handleDismissCandidate(cand) {
+  candidateBusy.value = cand.id;
+  error.value = null;
+  try {
+    await dismissSignalCandidate(cand.id, { reason: 'Dismissed by Admin' }, adminToken.value);
+    await loadTab('frontline');
+  } catch (e) {
+    error.value = e.message || 'Failed to dismiss candidate';
+  } finally {
+    candidateBusy.value = '';
+  }
+}
+
+onMounted(() => {
+  if (adminToken.value) {
+    loadEngineSettings();
+    loadTab(activeTab.value);
+  }
+});
 
 // ── Per-tab column filters ──────────────────────────────────────────────────
 // Empty string = "not set". A blank default per key is the reset baseline.
@@ -70,6 +175,7 @@ const FILTER_DEFAULTS = {
   users:     { role: '', user_type: '', consent: '', has_email: '' },
   reports:   { status: '', reported_by: '', user_type: '', disaster_id: '' },
   disasters: { active: '', type: '' },
+  incidents: { status: '' },
   devices:   { platform: '', located: '', linked: '' },
   links:     { status: '' },
   audit:     { action: '', entity: '' },
@@ -119,6 +225,7 @@ async function switchTab(tab) {
   offset.value    = 0;
   filters.value[tab] = { ...FILTER_DEFAULTS[tab] };
   if (tab === 'reports') ensureDisasterOptions();
+  if (tab === 'disasters' || tab === 'overview' || tab === 'frontline') loadEngineSettings();
   await loadTab(tab);
 }
 
@@ -128,6 +235,10 @@ async function loadTab(tab, q = '', off = 0) {
   try {
     if (tab === 'overview') {
       stats.value = await adminGetStats();
+      if (stats.value?.engines) {
+        autoTriggerEnabled.value = Boolean(stats.value.engines.hko_auto_trigger);
+        frontlineAutoTriggerEnabled.value = Boolean(stats.value.engines.frontline_auto_trigger);
+      }
     } else if (tab === 'users') {
       const res = await adminListUsers({ q, limit: PAGE, offset: off, ...filterParams('users') });
       rows.value   = { ...rows.value, users: res.rows };
@@ -139,6 +250,24 @@ async function loadTab(tab, q = '', off = 0) {
     } else if (tab === 'disasters') {
       const res = await adminListDisasters(filterParams('disasters'));
       rows.value   = { ...rows.value, disasters: res.rows };
+    } else if (tab === 'frontline') {
+      const res = await adminGetFrontline();
+      frontlineData.value = {
+        signals: Array.isArray(res?.signals) ? res.signals : [],
+        candidates: Array.isArray(res?.candidates) ? res.candidates : [],
+      };
+      if (res?.auto_trigger_enabled !== undefined) {
+        frontlineAutoTriggerEnabled.value = Boolean(res.auto_trigger_enabled);
+      }
+    } else if (tab === 'incidents') {
+      const res = await adminListIncidents(filterParams('incidents'));
+      rows.value = { ...rows.value, incidents: Array.isArray(res) ? res : [] };
+    } else if (tab === 'tsp') {
+      const res = await adminGetTsp();
+      tspData.value = {
+        towers: Array.isArray(res?.towers) ? res.towers : [],
+        inferred: Array.isArray(res?.inferred) ? res.inferred : [],
+      };
     } else if (tab === 'links') {
       const res = await adminListLinks({ q, limit: PAGE, offset: off, ...filterParams('links') });
       rows.value   = { ...rows.value, links: res.rows };
@@ -338,15 +467,59 @@ const total        = computed(() => totals.value[activeTab.value] ?? currentRows
   </div>
 
   <!-- ════════ ADMIN PANEL ════════ -->
-  <div v-else class="admin-wrap">
+  <div v-else class="admin-wrap eoc-dark" data-theme="eoc-dark">
 
-    <!-- Top toolbar -->
+    <!-- Top toolbar (with always-visible Dual Auto-Trigger Controls) -->
     <header class="admin-header">
       <div class="header-brand">
         <span class="header-crest">報</span>
         <span class="header-title">Report Safe</span>
         <span class="header-div">/</span>
         <span class="header-sub">Admin Console</span>
+      </div>
+      <div class="header-engines">
+        <div class="sc-binary-wrap" title="HKO weather & quake auto-activation engine">
+          <span class="sc-binary-lbl">HKO AUTO</span>
+          <button
+            type="button"
+            class="sc-binary-btn"
+            :class="autoTriggerEnabled ? 'sc-binary-on' : 'sc-binary-idle'"
+            :disabled="autoTriggerBusy || autoTriggerEnabled"
+            @click="requestEngineToggle('hko', true)"
+          >
+            <Check v-if="autoTriggerEnabled" class="h-2.5 w-2.5" /> ON
+          </button>
+          <button
+            type="button"
+            class="sc-binary-btn"
+            :class="!autoTriggerEnabled ? 'sc-binary-off' : 'sc-binary-idle'"
+            :disabled="autoTriggerBusy || !autoTriggerEnabled"
+            @click="requestEngineToggle('hko', false)"
+          >
+            OFF
+          </button>
+        </div>
+        <div class="sc-binary-wrap" title="Frontline multi-source fusion (999 / CFATS / Social / TSP) Level 3 auto-activation">
+          <span class="sc-binary-lbl">FRONTLINE AUTO</span>
+          <button
+            type="button"
+            class="sc-binary-btn"
+            :class="frontlineAutoTriggerEnabled ? 'sc-binary-on' : 'sc-binary-idle'"
+            :disabled="frontlineAutoTriggerBusy || frontlineAutoTriggerEnabled"
+            @click="requestEngineToggle('frontline', true)"
+          >
+            <Check v-if="frontlineAutoTriggerEnabled" class="h-2.5 w-2.5" /> ON
+          </button>
+          <button
+            type="button"
+            class="sc-binary-btn"
+            :class="!frontlineAutoTriggerEnabled ? 'sc-binary-off' : 'sc-binary-idle'"
+            :disabled="frontlineAutoTriggerBusy || !frontlineAutoTriggerEnabled"
+            @click="requestEngineToggle('frontline', false)"
+          >
+            OFF
+          </button>
+        </div>
       </div>
       <div class="header-right">
         <span class="header-user">{{ adminUser?.name || adminUser?.phone }}</span>
@@ -363,6 +536,7 @@ const total        = computed(() => totals.value[activeTab.value] ?? currentRows
           :class="{ active: activeTab === tab.id }"
           @click="switchTab(tab.id)"
         >
+          <span class="nav-code">{{ tab.code }}</span>
           <span class="nav-label">{{ tab.label }}</span>
         </button>
       </nav>
@@ -372,60 +546,106 @@ const total        = computed(() => totals.value[activeTab.value] ?? currentRows
 
         <!-- Error banner -->
         <div v-if="error" class="err-banner">
-          ⚠ {{ error }}
-          <button @click="error = null" class="err-close">✕</button>
+          <AlertTriangle class="h-4 w-4 shrink-0" />
+          <span>{{ error }}</span>
+          <button @click="error = null" class="err-close" aria-label="Dismiss"><X class="h-3.5 w-3.5" /></button>
         </div>
 
         <!-- ── OVERVIEW ── -->
         <section v-if="activeTab === 'overview'">
-          <h2 class="section-heading">Database Overview</h2>
+          <div class="tbl-toolbar">
+            <h2 class="section-heading">System & Database Overview</h2>
+            <button class="btn btn-sm inline-flex items-center gap-1" @click="loadTab('overview')">
+              <RefreshCw class="h-3 w-3" /> Refresh
+            </button>
+          </div>
           <div v-if="!stats && !loading" class="empty-msg">
             <button class="btn btn-primary" @click="loadTab('overview')">Load stats</button>
           </div>
           <div v-if="loading" class="loading-msg">Loading…</div>
-          <div v-if="stats" class="stats-grid">
-            <div class="stat-box">
-              <div class="stat-num">{{ stats.users?.total ?? 0 }}</div>
-              <div class="stat-lbl">Total Users</div>
-              <div class="stat-sub">
-                {{ stats.users?.citizen }} citizen ·
-                {{ stats.users?.government }} gov ·
-                {{ stats.users?.super_admin }} admin
+          <template v-if="stats">
+            <div class="stats-grid">
+              <div class="stat-box">
+                <div class="stat-num">{{ stats.users?.total ?? 0 }}</div>
+                <div class="stat-lbl">Total Users</div>
+                <div class="stat-sub">
+                  {{ stats.users?.citizen }} citizen ·
+                  {{ stats.users?.government }} gov ·
+                  {{ stats.users?.super_admin }} admin
+                </div>
+              </div>
+              <div class="stat-box">
+                <div class="stat-num">{{ stats.reports?.total ?? 0 }}</div>
+                <div class="stat-lbl">Reports</div>
+                <div class="stat-sub">
+                  {{ stats.reports?.safe }} safe ·
+                  {{ stats.reports?.injured }} injured ·
+                  <span :class="{ 'txt-crit': (stats.reports?.need_help ?? 0) > 0 }">{{ stats.reports?.need_help }} need help</span>
+                </div>
+              </div>
+              <div class="stat-box">
+                <div class="stat-num" :class="{ 'txt-crit': (stats.disasters?.active ?? 0) > 0 }">{{ stats.disasters?.total ?? 0 }}</div>
+                <div class="stat-lbl">Disasters</div>
+                <div class="stat-sub">{{ stats.disasters?.active }} currently active</div>
+              </div>
+              <div class="stat-box">
+                <div class="stat-num">{{ stats.links?.total ?? 0 }}</div>
+                <div class="stat-lbl">Account Links</div>
+                <div class="stat-sub">
+                  {{ stats.links?.confirmed }} confirmed ·
+                  {{ stats.links?.pending }} pending
+                </div>
+              </div>
+              <div class="stat-box">
+                <div class="stat-num">{{ stats.devices?.total ?? 0 }}</div>
+                <div class="stat-lbl">Registered Devices</div>
+                <div class="stat-sub">push-enabled mobile devices</div>
+              </div>
+              <div class="stat-box">
+                <div class="stat-num">{{ stats.audits?.total ?? 0 }}</div>
+                <div class="stat-lbl">Audit Events</div>
+                <div class="stat-sub">all admin actions logged</div>
               </div>
             </div>
-            <div class="stat-box">
-              <div class="stat-num">{{ stats.reports?.total ?? 0 }}</div>
-              <div class="stat-lbl">Reports</div>
-              <div class="stat-sub">
-                {{ stats.reports?.safe }} safe ·
-                {{ stats.reports?.injured }} injured ·
-                {{ stats.reports?.need_help }} need help
+
+            <!-- Engines, Infrastructure & PDPO Retention Summary -->
+            <div class="ov-sub-heading">SYSTEM ENGINES, INFRASTRUCTURE & PDPO RETENTION</div>
+            <div class="stats-grid">
+              <div class="stat-box">
+                <div class="stat-num" :class="{ 'txt-crit': (stats.engines?.pending_candidates ?? 0) > 0 }">
+                  {{ stats.engines?.pending_candidates ?? 0 }}
+                </div>
+                <div class="stat-lbl">Auto-Trigger Engines</div>
+                <div class="stat-sub mono-sub">
+                  HKO: {{ autoTriggerEnabled ? 'ON' : 'OFF' }} · FRONTLINE: {{ frontlineAutoTriggerEnabled ? 'ON' : 'OFF' }} · {{ stats.engines?.recent_signals ?? 0 }} signals
+                </div>
+              </div>
+              <div class="stat-box">
+                <div class="stat-num" :class="{ 'txt-crit': (stats.infrastructure?.active_danger_grids ?? 0) > 0 }">
+                  {{ stats.infrastructure?.active_danger_grids ?? 0 }}
+                </div>
+                <div class="stat-lbl">Active 250m Danger Grids</div>
+                <div class="stat-sub">
+                  {{ stats.infrastructure?.incidents_active ?? 0 }} active CFR incidents
+                </div>
+              </div>
+              <div class="stat-box">
+                <div class="stat-num">{{ stats.infrastructure?.shelters ?? 0 }} / {{ stats.infrastructure?.aed_locations ?? 0 }}</div>
+                <div class="stat-lbl">Shelters / AED Facilities</div>
+                <div class="stat-sub">
+                  TSP Towers: {{ stats.infrastructure?.tsp_towers_total ?? 0 }}
+                  (<span :class="{ 'txt-crit': (stats.infrastructure?.tsp_towers_down ?? 0) > 0 }">{{ stats.infrastructure?.tsp_towers_down ?? 0 }} down</span>)
+                </div>
+              </div>
+              <div class="stat-box">
+                <div class="stat-num">{{ stats.retention?.retention_days > 0 ? `${stats.retention.retention_days}d` : 'OFF' }}</div>
+                <div class="stat-lbl">PDPO Retention Sweep</div>
+                <div class="stat-sub">
+                  Snapshots: {{ stats.retention?.snapshot_retention_hours ?? 168 }}h · Signals TTL: {{ stats.retention?.signal_ttl_min ?? 60 }}m
+                </div>
               </div>
             </div>
-            <div class="stat-box">
-              <div class="stat-num">{{ stats.disasters?.total ?? 0 }}</div>
-              <div class="stat-lbl">Disasters</div>
-              <div class="stat-sub">{{ stats.disasters?.active }} currently active</div>
-            </div>
-            <div class="stat-box">
-              <div class="stat-num">{{ stats.links?.total ?? 0 }}</div>
-              <div class="stat-lbl">Account Links</div>
-              <div class="stat-sub">
-                {{ stats.links?.confirmed }} confirmed ·
-                {{ stats.links?.pending }} pending
-              </div>
-            </div>
-            <div class="stat-box">
-              <div class="stat-num">{{ stats.devices?.total ?? 0 }}</div>
-              <div class="stat-lbl">Registered Devices</div>
-              <div class="stat-sub">push-enabled mobile devices</div>
-            </div>
-            <div class="stat-box">
-              <div class="stat-num">{{ stats.audits?.total ?? 0 }}</div>
-              <div class="stat-lbl">Audit Events</div>
-              <div class="stat-sub">all admin actions logged</div>
-            </div>
-          </div>
+          </template>
         </section>
 
         <!-- ── USERS ── -->
@@ -435,9 +655,9 @@ const total        = computed(() => totals.value[activeTab.value] ?? currentRows
             <div class="toolbar-right">
               <form @submit.prevent="doSearch" class="search-form">
                 <input v-model="searchQ" class="search-input" placeholder="Search name / phone…" />
-                <button class="btn btn-sm" type="submit">Search</button>
+                <button class="btn btn-sm inline-flex items-center gap-1" type="submit"><Search class="h-3 w-3" /> Search</button>
               </form>
-              <button class="btn btn-primary btn-sm" @click="openCreate('users')">+ New User</button>
+              <button class="btn btn-primary btn-sm inline-flex items-center gap-1" @click="openCreate('users')"><Plus class="h-3 w-3" /> New User</button>
             </div>
           </div>
           <div class="filter-bar">
@@ -463,7 +683,7 @@ const total        = computed(() => totals.value[activeTab.value] ?? currentRows
               <option value="true">Has email</option>
               <option value="false">No email</option>
             </select>
-            <button v-if="hasFilters('users')" class="filter-clear" @click="clearFilters('users')">✕ Clear</button>
+            <button v-if="hasFilters('users')" class="filter-clear inline-flex items-center gap-1" @click="clearFilters('users')"><X class="h-3 w-3" /> Clear</button>
           </div>
           <div v-if="loading" class="loading-msg">Loading…</div>
           <div v-else-if="!currentRows.length" class="empty-msg">No users found.</div>
@@ -485,11 +705,11 @@ const total        = computed(() => totals.value[activeTab.value] ?? currentRows
                   <td class="mono">{{ u.personal_id || '—' }}</td>
                   <td><span class="role-badge" :class="'role-' + u.role">{{ u.role }}</span></td>
                   <td>{{ u.user_type }}</td>
-                  <td>{{ u.privacy_consent ? '✓' : '✗' }}</td>
+                  <td class="mono">{{ u.privacy_consent ? '[YES]' : '[NO]' }}</td>
                   <td class="small-date">{{ fmt(u.created_at) }}</td>
                   <td class="actions">
-                    <button class="btn btn-xs btn-edit" @click="openEdit('users', u)">Edit</button>
-                    <button class="btn btn-xs btn-del"  @click="confirmDelete('users', u)">Del</button>
+                    <button class="btn btn-xs btn-edit inline-flex items-center gap-1" @click="openEdit('users', u)"><Edit3 class="h-3 w-3" /> Edit</button>
+                    <button class="btn btn-xs btn-del inline-flex items-center gap-1" @click="confirmDelete('users', u)"><Trash2 class="h-3 w-3" /> Del</button>
                   </td>
                 </tr>
               </tbody>
@@ -504,9 +724,9 @@ const total        = computed(() => totals.value[activeTab.value] ?? currentRows
             <div class="toolbar-right">
               <form @submit.prevent="doSearch" class="search-form">
                 <input v-model="searchQ" class="search-input" placeholder="Search name / phone…" />
-                <button class="btn btn-sm" type="submit">Search</button>
+                <button class="btn btn-sm inline-flex items-center gap-1" type="submit"><Search class="h-3 w-3" /> Search</button>
               </form>
-              <button class="btn btn-primary btn-sm" @click="openCreate('reports')">+ New Report</button>
+              <button class="btn btn-primary btn-sm inline-flex items-center gap-1" @click="openCreate('reports')"><Plus class="h-3 w-3" /> New Report</button>
             </div>
           </div>
           <div class="filter-bar">
@@ -532,7 +752,7 @@ const total        = computed(() => totals.value[activeTab.value] ?? currentRows
                 {{ d.type }} — {{ shortId(d.id) }}
               </option>
             </select>
-            <button v-if="hasFilters('reports')" class="filter-clear" @click="clearFilters('reports')">✕ Clear</button>
+            <button v-if="hasFilters('reports')" class="filter-clear inline-flex items-center gap-1" @click="clearFilters('reports')"><X class="h-3 w-3" /> Clear</button>
           </div>
           <div v-if="loading" class="loading-msg">Loading…</div>
           <div v-else-if="!currentRows.length" class="empty-msg">No reports found.</div>
@@ -563,8 +783,8 @@ const total        = computed(() => totals.value[activeTab.value] ?? currentRows
                   <td>{{ r.relay_count }}</td>
                   <td class="small-date">{{ fmt(r.updated_at) }}</td>
                   <td class="actions">
-                    <button class="btn btn-xs btn-edit" @click="openEdit('reports', r)">Edit</button>
-                    <button class="btn btn-xs btn-del"  @click="confirmDelete('reports', r)">Del</button>
+                    <button class="btn btn-xs btn-edit inline-flex items-center gap-1" @click="openEdit('reports', r)"><Edit3 class="h-3 w-3" /> Edit</button>
+                    <button class="btn btn-xs btn-del inline-flex items-center gap-1" @click="confirmDelete('reports', r)"><Trash2 class="h-3 w-3" /> Del</button>
                   </td>
                 </tr>
               </tbody>
@@ -577,7 +797,28 @@ const total        = computed(() => totals.value[activeTab.value] ?? currentRows
           <div class="tbl-toolbar">
             <h2 class="section-heading">Disasters</h2>
             <div class="toolbar-right">
-              <button class="btn btn-primary btn-sm" @click="openCreate('disasters')">+ New Disaster</button>
+              <div class="sc-binary-wrap" title="Toggle automatic disaster activation from live HKO extreme-weather/quake feeds">
+                <span class="sc-binary-lbl">HKO AUTO-TRIGGER</span>
+                <button
+                  type="button"
+                  class="sc-binary-btn"
+                  :class="autoTriggerEnabled ? 'sc-binary-on' : 'sc-binary-idle'"
+                  :disabled="autoTriggerBusy || autoTriggerEnabled"
+                  @click="requestEngineToggle('hko', true)"
+                >
+                  <Check v-if="autoTriggerEnabled" class="h-2.5 w-2.5" /> ON
+                </button>
+                <button
+                  type="button"
+                  class="sc-binary-btn"
+                  :class="!autoTriggerEnabled ? 'sc-binary-off' : 'sc-binary-idle'"
+                  :disabled="autoTriggerBusy || !autoTriggerEnabled"
+                  @click="requestEngineToggle('hko', false)"
+                >
+                  OFF
+                </button>
+              </div>
+              <button class="btn btn-primary btn-sm inline-flex items-center gap-1" @click="openCreate('disasters')"><Plus class="h-3 w-3" /> New Disaster</button>
             </div>
           </div>
           <div class="filter-bar">
@@ -590,7 +831,7 @@ const total        = computed(() => totals.value[activeTab.value] ?? currentRows
               <option value="">Type · all</option>
               <option v-for="t in DISASTER_TYPES" :key="t" :value="t">{{ t }}</option>
             </select>
-            <button v-if="hasFilters('disasters')" class="filter-clear" @click="clearFilters('disasters')">✕ Clear</button>
+            <button v-if="hasFilters('disasters')" class="filter-clear inline-flex items-center gap-1" @click="clearFilters('disasters')"><X class="h-3 w-3" /> Clear</button>
           </div>
           <div v-if="loading" class="loading-msg">Loading…</div>
           <div v-else-if="!currentRows.length" class="empty-msg">No disasters found.</div>
@@ -620,13 +861,220 @@ const total        = computed(() => totals.value[activeTab.value] ?? currentRows
                   </td>
                   <td class="small-date">{{ fmt(d.started_at) }}</td>
                   <td class="actions">
-                    <button class="btn btn-xs btn-edit" @click="openEdit('disasters', d)">Edit</button>
-                    <button class="btn btn-xs btn-del"  @click="confirmDelete('disasters', d)">Del</button>
+                    <button class="btn btn-xs btn-edit inline-flex items-center gap-1" @click="openEdit('disasters', d)"><Edit3 class="h-3 w-3" /> Edit</button>
+                    <button class="btn btn-xs btn-del inline-flex items-center gap-1" @click="confirmDelete('disasters', d)"><Trash2 class="h-3 w-3" /> Del</button>
                   </td>
                 </tr>
               </tbody>
             </table>
           </div>
+        </section>
+
+        <!-- ── FRONTLINE SIGNALS & AUTO-TRIGGER ── -->
+        <section v-if="activeTab === 'frontline'">
+          <div class="tbl-toolbar">
+            <h2 class="section-heading">Frontline Fusion & Auto-Trigger</h2>
+            <div class="toolbar-right">
+              <div class="sc-binary-wrap" title="When OFF, Level 3 auto-activation degrades to Level 2 PENDING_CONFIRM for commander approval">
+                <span class="sc-binary-lbl">LEVEL 3 AUTO-ACTIVATE</span>
+                <button
+                  type="button"
+                  class="sc-binary-btn"
+                  :class="frontlineAutoTriggerEnabled ? 'sc-binary-on' : 'sc-binary-idle'"
+                  :disabled="frontlineAutoTriggerBusy || frontlineAutoTriggerEnabled"
+                  @click="requestEngineToggle('frontline', true)"
+                >
+                  <Check v-if="frontlineAutoTriggerEnabled" class="h-2.5 w-2.5" /> ON
+                </button>
+                <button
+                  type="button"
+                  class="sc-binary-btn"
+                  :class="!frontlineAutoTriggerEnabled ? 'sc-binary-off' : 'sc-binary-idle'"
+                  :disabled="frontlineAutoTriggerBusy || !frontlineAutoTriggerEnabled"
+                  @click="requestEngineToggle('frontline', false)"
+                >
+                  OFF
+                </button>
+              </div>
+              <button class="btn btn-sm inline-flex items-center gap-1" @click="loadTab('frontline')">
+                <RefreshCw class="h-3 w-3" /> Refresh
+              </button>
+            </div>
+          </div>
+
+          <div class="rule-strip">
+            <span><strong>TIER 1 OFFICIAL:</strong> 999_call, cfats_fire</span>
+            <span><strong>TIER 2 INFRA:</strong> tsp_anomaly, traffic_ais</span>
+            <span><strong>TIER 3 CROWD:</strong> social_sensor, bystander_app (max WATCH)</span>
+            <span><strong>ESCALATION:</strong> L1 WATCH → L2 PENDING_CONFIRM → L3 AUTO ({{ frontlineAutoTriggerEnabled ? 'ACTIVE' : 'SUPPRESSED → L2' }})</span>
+          </div>
+
+          <div class="ov-sub-heading">TRIGGER CANDIDATES ({{ frontlineData.candidates.length }})</div>
+          <div v-if="loading" class="loading-msg">Loading…</div>
+          <div v-else-if="!frontlineData.candidates.length" class="empty-msg">No trigger candidates recorded.</div>
+          <div v-else class="tbl-wrap" style="margin-bottom: 14px;">
+            <table class="data-tbl">
+              <thead>
+                <tr>
+                  <th>ID</th><th>Status</th><th>Type</th><th>Signals</th><th>Sources</th>
+                  <th>Coords</th><th>Reasons</th><th>Updated</th><th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="c in frontlineData.candidates" :key="c.id">
+                  <td class="mono" :title="c.id">{{ shortId(c.id) }}</td>
+                  <td>
+                    <span class="status-badge" :class="c.status === 'PENDING_CONFIRM' || c.status === 'AUTO_ACTIVATED' ? 'st-need_help' : 'st-deceased'">
+                      {{ c.status }}
+                    </span>
+                  </td>
+                  <td>{{ c.suggested_type || 'emergency' }}</td>
+                  <td class="mono">{{ c.signal_count ?? 0 }}</td>
+                  <td class="mono">{{ (c.distinct_sources || []).join(', ') || '—' }}</td>
+                  <td class="mono">{{ c.lat != null ? `${Number(c.lat).toFixed(4)}, ${Number(c.lng).toFixed(4)}` : '—' }}</td>
+                  <td class="notes-cell dim">{{ (c.reason_codes || []).join(', ') || '—' }}</td>
+                  <td class="small-date">{{ fmt(c.updated_at) }}</td>
+                  <td class="actions">
+                    <template v-if="c.status === 'PENDING_CONFIRM'">
+                      <button class="btn btn-xs btn-primary" :disabled="candidateBusy === c.id" @click="handleConfirmCandidate(c)">Confirm</button>
+                      <button class="btn btn-xs btn-del" :disabled="candidateBusy === c.id" @click="handleDismissCandidate(c)">Dismiss</button>
+                    </template>
+                    <span v-else class="dim">—</span>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="ov-sub-heading">RECENT FRONTLINE SIGNALS ({{ frontlineData.signals.length }})</div>
+          <div v-if="!loading && !frontlineData.signals.length" class="empty-msg">No active frontline signals in window.</div>
+          <div v-else-if="!loading" class="tbl-wrap">
+            <table class="data-tbl">
+              <thead>
+                <tr>
+                  <th>Observed</th><th>Source</th><th>Tier</th><th>Coords</th>
+                  <th>Tags</th><th>Summary</th><th>Attached</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="s in frontlineData.signals" :key="s.id">
+                  <td class="small-date">{{ fmt(s.observed_at) }}</td>
+                  <td class="mono">{{ s.source_type }}</td>
+                  <td><span class="status-badge" :class="s.trust_tier === 'TIER_1_OFFICIAL' ? 'st-need_help' : 'st-deceased'">{{ s.trust_tier }}</span></td>
+                  <td class="mono">{{ s.lat != null ? `${Number(s.lat).toFixed(4)}, ${Number(s.lng).toFixed(4)}` : '—' }}</td>
+                  <td class="mono">{{ (s.life_threat_tags || []).join(', ') || '—' }}</td>
+                  <td class="notes-cell">{{ s.summary || '—' }}</td>
+                  <td class="mono dim">{{ s.attached_disaster_id ? `D:${shortId(s.attached_disaster_id)}` : s.attached_candidate_id ? `C:${shortId(s.attached_candidate_id)}` : '—' }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- ── INCIDENTS (CFR) ── -->
+        <section v-if="activeTab === 'incidents'">
+          <div class="tbl-toolbar">
+            <h2 class="section-heading">CFR Incidents</h2>
+            <button class="btn btn-sm inline-flex items-center gap-1" @click="loadTab('incidents')">
+              <RefreshCw class="h-3 w-3" /> Refresh
+            </button>
+          </div>
+          <div class="filter-bar">
+            <select v-model="filters.incidents.status" class="filter-select" @change="applyFilters('incidents')">
+              <option value="">Status · all</option>
+              <option value="active">Active</option>
+              <option value="resolved">Resolved</option>
+            </select>
+            <button v-if="hasFilters('incidents')" class="filter-clear inline-flex items-center gap-1" @click="clearFilters('incidents')"><X class="h-3 w-3" /> Clear</button>
+          </div>
+          <div v-if="loading" class="loading-msg">Loading…</div>
+          <div v-else-if="!currentRows.length" class="empty-msg">No CFR incidents found.</div>
+          <div v-else class="tbl-wrap">
+            <table class="data-tbl">
+              <thead>
+                <tr>
+                  <th>ID</th><th>Type</th><th>Access</th><th>Coords</th>
+                  <th>Status</th><th>Responders</th><th>Created</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="inc in currentRows" :key="inc.id">
+                  <td class="mono" :title="inc.id">{{ shortId(inc.id) }}</td>
+                  <td>{{ inc.type }}</td>
+                  <td class="mono">{{ inc.is_public ? '[PUBLIC]' : '[RESIDENTIAL]' }}</td>
+                  <td class="mono">{{ inc.lat != null ? `${Number(inc.lat).toFixed(4)}, ${Number(inc.lng).toFixed(4)}` : '—' }}</td>
+                  <td>
+                    <span class="status-badge" :class="inc.status === 'active' ? 'st-need_help' : 'st-deceased'">
+                      {{ inc.status }}
+                    </span>
+                  </td>
+                  <td class="mono">
+                    {{ inc.responder_counts?.total ?? 0 }} total · {{ inc.responder_counts?.enroute ?? 0 }} enroute · {{ inc.responder_counts?.onscene ?? 0 }} onscene
+                  </td>
+                  <td class="small-date">{{ fmt(inc.created_at) }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- ── TSP TOWERS & INFERRED STATES ── -->
+        <section v-if="activeTab === 'tsp'">
+          <div class="tbl-toolbar">
+            <h2 class="section-heading">TSP Towers & Inferred States</h2>
+            <button class="btn btn-sm inline-flex items-center gap-1" @click="loadTab('tsp')">
+              <RefreshCw class="h-3 w-3" /> Refresh
+            </button>
+          </div>
+          <div v-if="loading" class="loading-msg">Loading…</div>
+          <template v-else>
+            <div class="ov-sub-heading">TELECOM TOWERS ({{ tspData.towers.length }})</div>
+            <div v-if="!tspData.towers.length" class="empty-msg">No TSP towers registered.</div>
+            <div v-else class="tbl-wrap" style="margin-bottom: 14px;">
+              <table class="data-tbl">
+                <thead>
+                  <tr><th>Tower ID</th><th>Name / District</th><th>Status</th><th>Coords</th><th>Updated</th></tr>
+                </thead>
+                <tbody>
+                  <tr v-for="tw in tspData.towers" :key="tw.id || tw.tower_id">
+                    <td class="mono">{{ tw.tower_id || shortId(tw.id) }}</td>
+                    <td>{{ tw.name || tw.district || '—' }}</td>
+                    <td>
+                      <span class="status-badge" :class="['offline', 'down', 'degraded'].includes(String(tw.status || '').toLowerCase()) ? 'st-need_help' : 'st-safe'">
+                        {{ tw.status || 'online' }}
+                      </span>
+                    </td>
+                    <td class="mono">{{ tw.lat != null ? `${Number(tw.lat).toFixed(4)}, ${Number(tw.lng).toFixed(4)}` : '—' }}</td>
+                    <td class="small-date">{{ fmt(tw.updated_at) }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="ov-sub-heading">INFERRED MISSING / RISK STATES ({{ tspData.inferred.length }})</div>
+            <div v-if="!tspData.inferred.length" class="empty-msg">No TSP inferred states recorded.</div>
+            <div v-else class="tbl-wrap">
+              <table class="data-tbl">
+                <thead>
+                  <tr><th>Subscriber</th><th>Risk Score</th><th>Confidence</th><th>Inferred Status</th><th>Tower</th><th>Updated</th></tr>
+                </thead>
+                <tbody>
+                  <tr v-for="st in tspData.inferred" :key="st.id || st.subscriber_token">
+                    <td class="mono">{{ shortId(st.subscriber_token || st.id) }}</td>
+                    <td class="mono" :class="{ 'txt-crit': Number(st.risk_score || 0) >= 60 }">{{ st.risk_score ?? '—' }}</td>
+                    <td class="mono">{{ st.confidence ?? '—' }}</td>
+                    <td>
+                      <span class="status-badge" :class="Number(st.risk_score || 0) >= 60 ? 'st-need_help' : 'st-deceased'">
+                        {{ st.status || st.inferred_status || 'monitored' }}
+                      </span>
+                    </td>
+                    <td class="mono">{{ st.last_tower_id || '—' }}</td>
+                    <td class="small-date">{{ fmt(st.updated_at) }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </template>
         </section>
 
         <!-- ── LINKS ── -->
@@ -636,7 +1084,7 @@ const total        = computed(() => totals.value[activeTab.value] ?? currentRows
             <div class="toolbar-right">
               <form @submit.prevent="doSearch" class="search-form">
                 <input v-model="searchQ" class="search-input" placeholder="Search name / phone…" />
-                <button class="btn btn-sm" type="submit">Search</button>
+                <button class="btn btn-sm inline-flex items-center gap-1" type="submit"><Search class="h-3 w-3" /> Search</button>
               </form>
             </div>
           </div>
@@ -647,7 +1095,7 @@ const total        = computed(() => totals.value[activeTab.value] ?? currentRows
               <option value="pending">Pending</option>
               <option value="blocked">Blocked</option>
             </select>
-            <button v-if="hasFilters('links')" class="filter-clear" @click="clearFilters('links')">✕ Clear</button>
+            <button v-if="hasFilters('links')" class="filter-clear inline-flex items-center gap-1" @click="clearFilters('links')"><X class="h-3 w-3" /> Clear</button>
           </div>
           <div v-if="loading" class="loading-msg">Loading…</div>
           <div v-else-if="!currentRows.length" class="empty-msg">No links found.</div>
@@ -678,7 +1126,7 @@ const total        = computed(() => totals.value[activeTab.value] ?? currentRows
                   <td class="small-date">{{ fmt(l.confirmed_at) }}</td>
                   <td class="small-date">{{ fmt(l.created_at) }}</td>
                   <td class="actions">
-                    <button class="btn btn-xs btn-del" @click="confirmDelete('links', l)">Del</button>
+                    <button class="btn btn-xs btn-del inline-flex items-center gap-1" @click="confirmDelete('links', l)"><Trash2 class="h-3 w-3" /> Del</button>
                   </td>
                 </tr>
               </tbody>
@@ -707,7 +1155,7 @@ const total        = computed(() => totals.value[activeTab.value] ?? currentRows
               <option value="true">Linked to user</option>
               <option value="false">Unlinked</option>
             </select>
-            <button v-if="hasFilters('devices')" class="filter-clear" @click="clearFilters('devices')">✕ Clear</button>
+            <button v-if="hasFilters('devices')" class="filter-clear inline-flex items-center gap-1" @click="clearFilters('devices')"><X class="h-3 w-3" /> Clear</button>
           </div>
           <div v-if="loading" class="loading-msg">Loading…</div>
           <div v-else-if="!currentRows.length" class="empty-msg">No devices found.</div>
@@ -731,7 +1179,7 @@ const total        = computed(() => totals.value[activeTab.value] ?? currentRows
                   <td>{{ d.lng != null ? Number(d.lng).toFixed(4) : '—' }}</td>
                   <td class="small-date">{{ fmt(d.updated_at) }}</td>
                   <td class="actions">
-                    <button class="btn btn-xs btn-del" @click="confirmDelete('devices', d)">Del</button>
+                    <button class="btn btn-xs btn-del inline-flex items-center gap-1" @click="confirmDelete('devices', d)"><Trash2 class="h-3 w-3" /> Del</button>
                   </td>
                 </tr>
               </tbody>
@@ -743,7 +1191,7 @@ const total        = computed(() => totals.value[activeTab.value] ?? currentRows
         <section v-if="activeTab === 'audit'">
           <div class="tbl-toolbar">
             <h2 class="section-heading">Audit Log</h2>
-            <button class="btn btn-sm" @click="loadTab('audit', '', 0)">Refresh</button>
+            <button class="btn btn-sm inline-flex items-center gap-1" @click="loadTab('audit', '', 0)"><RefreshCw class="h-3 w-3" /> Refresh</button>
           </div>
           <div class="filter-bar">
             <select v-model="filters.audit.action" class="filter-select" @change="applyFilters('audit')">
@@ -761,7 +1209,7 @@ const total        = computed(() => totals.value[activeTab.value] ?? currentRows
               <option value="account_links">Account links</option>
               <option value="device_push_tokens">Devices</option>
             </select>
-            <button v-if="hasFilters('audit')" class="filter-clear" @click="clearFilters('audit')">✕ Clear</button>
+            <button v-if="hasFilters('audit')" class="filter-clear inline-flex items-center gap-1" @click="clearFilters('audit')"><X class="h-3 w-3" /> Clear</button>
           </div>
           <div v-if="loading" class="loading-msg">Loading…</div>
           <div v-else-if="!currentRows.length" class="empty-msg">No audit events yet.</div>
@@ -789,19 +1237,19 @@ const total        = computed(() => totals.value[activeTab.value] ?? currentRows
           <span class="page-info">
             {{ offset + 1 }}–{{ Math.min(offset + PAGE, total) }} of {{ total }}
           </span>
-          <button class="btn btn-sm" :disabled="offset <= 0" @click="prevPage">← Prev</button>
-          <button class="btn btn-sm" :disabled="offset + PAGE >= total" @click="nextPage">Next →</button>
+          <button class="btn btn-sm inline-flex items-center gap-1" :disabled="offset <= 0" @click="prevPage"><ChevronLeft class="h-3 w-3" /> Prev</button>
+          <button class="btn btn-sm inline-flex items-center gap-1" :disabled="offset + PAGE >= total" @click="nextPage">Next <ChevronRight class="h-3 w-3" /></button>
         </div>
 
       </main>
     </div>
 
     <!-- ════ CREATE / EDIT MODAL ════ -->
-    <div v-if="showForm" class="modal-overlay" @click.self="closeForm">
+    <div v-if="showForm" class="modal-overlay eoc-dark" @click.self="closeForm">
       <div class="modal-card">
         <div class="modal-header">
           <h3>{{ formMode === 'create' ? 'New' : 'Edit' }} {{ activeTab.replace(/s$/, '') }}</h3>
-          <button class="modal-close" @click="closeForm">✕</button>
+          <button class="modal-close" aria-label="Close" @click="closeForm"><X class="h-4 w-4" /></button>
         </div>
         <form @submit.prevent="submitForm" class="modal-form">
           <template v-for="field in FORM_FIELDS[activeTab] || []" :key="field.key">
@@ -837,11 +1285,11 @@ const total        = computed(() => totals.value[activeTab.value] ?? currentRows
     </div>
 
     <!-- ════ DELETE CONFIRM ════ -->
-    <div v-if="deleteTarget" class="modal-overlay" @click.self="deleteTarget = null">
+    <div v-if="deleteTarget" class="modal-overlay eoc-dark" @click.self="deleteTarget = null">
       <div class="modal-card modal-sm">
         <div class="modal-header">
           <h3>Confirm deletion</h3>
-          <button class="modal-close" @click="deleteTarget = null">✕</button>
+          <button class="modal-close" aria-label="Close" @click="deleteTarget = null"><X class="h-4 w-4" /></button>
         </div>
         <p class="confirm-msg">
           Permanently delete this
@@ -857,197 +1305,227 @@ const total        = computed(() => totals.value[activeTab.value] ?? currentRows
       </div>
     </div>
 
+    <!-- ════ AUTO-TRIGGER ENGINE CONFIRM MODAL ════ -->
+    <div v-if="pendingEngineToggle" class="modal-overlay eoc-dark" @click.self="pendingEngineToggle = null">
+      <div class="modal-card modal-sm">
+        <div class="modal-header">
+          <h3>Confirm Engine Change</h3>
+          <button class="modal-close" aria-label="Close" @click="pendingEngineToggle = null"><X class="h-4 w-4" /></button>
+        </div>
+        <p class="confirm-msg">
+          <template v-if="pendingEngineToggle.engine === 'hko'">
+            Set <strong>HKO AUTO-TRIGGER</strong> to <strong>{{ pendingEngineToggle.nextEnabled ? 'ON' : 'OFF' }}</strong>?
+            {{ pendingEngineToggle.nextEnabled ? 'Severe HKO weather/quake advisories will automatically activate disaster mode.' : 'HKO feeds will no longer auto-activate disasters.' }}
+          </template>
+          <template v-else>
+            Set <strong>FRONTLINE AUTO-TRIGGER (Level 3)</strong> to <strong>{{ pendingEngineToggle.nextEnabled ? 'ON' : 'OFF' }}</strong>?
+            {{ pendingEngineToggle.nextEnabled
+              ? 'High-confidence Tier 1 bursts (999 + CFATS) will automatically activate disaster mode.'
+              : 'Signals will still ingest and generate Level 2 PENDING_CONFIRM candidates for commander review; only Level 3 automatic activation is suppressed.' }}
+          </template>
+        </p>
+        <div class="modal-actions">
+          <button class="btn btn-ghost" :disabled="autoTriggerBusy || frontlineAutoTriggerBusy" @click="pendingEngineToggle = null">Cancel</button>
+          <button class="btn btn-primary" :disabled="autoTriggerBusy || frontlineAutoTriggerBusy" @click="confirmEngineToggle">
+            {{ (autoTriggerBusy || frontlineAutoTriggerBusy) ? 'Updating…' : 'Confirm & Audit' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
   </div>
 </template>
 
 <style scoped>
-/* ── Layout ────────────────────────────────────────────────── */
-.admin-wrap { display:flex; flex-direction:column; height:100vh; background:#e9f0fb; font-family:system-ui,sans-serif; font-size:14px; }
+/* ── Style C: Industrial Terminal Pure Charcoal Dark Backend (|B - R| = 0) ── */
+.admin-wrap {
+  display:flex; flex-direction:column; height:100vh;
+  background:#0d0d0d; color:#ebebeb;
+  font-family:'Inter','PingFang HK','Noto Sans TC',-apple-system,system-ui,sans-serif;
+  font-variant-numeric:tabular-nums; font-size:13px;
+}
 .admin-body { display:flex; flex:1; overflow:hidden; }
 
-/* ── Top toolbar (dark) ──────────────────────────────────────── */
+/* ── Top toolbar ─────────────────────────────────────────────── */
 .admin-header { display:flex; align-items:center; justify-content:space-between;
-  padding:0 22px; height:54px; background:#16335a; color:#fff; flex-shrink:0; }
-.header-brand { display:flex; align-items:center; gap:10px; }
-.header-crest { display:flex; align-items:center; justify-content:center; width:30px; height:30px;
-  background:#2f6fb0; color:#fff; font-size:17px; font-weight:700; border-radius:7px; }
-.header-title { font-size:15px; font-weight:700; letter-spacing:.3px; }
-.header-div   { color:#4a6a8c; font-weight:300; }
-.header-sub   { font-size:13px; color:#9fc0e4; font-weight:500; }
-.header-right { display:flex; align-items:center; gap:12px; }
-.header-user  { font-size:13px; color:#9fc0e4; }
-.logout-btn   { padding:6px 14px; background:transparent; border:1px solid #3f6694;
-  color:#9fc0e4; border-radius:7px; cursor:pointer; font-size:13px; }
-.logout-btn:hover { background:#23456e; color:#fff; }
+  padding:0 18px; height:46px; background:#141414; color:#ebebeb; border-bottom:1px solid #2b2b2b; flex-shrink:0; }
+.header-brand { display:flex; align-items:center; gap:9px; }
+.header-crest { display:flex; align-items:center; justify-content:center; width:26px; height:26px;
+  background:#1c1c1c; border:1px solid #404040; color:#e5e5e5; font-size:14px; font-weight:800; border-radius:2px; }
+.header-title { font-family:'IBM Plex Mono','SF Mono',ui-monospace,monospace; font-size:13px; font-weight:700; letter-spacing:.04em; color:#ebebeb; text-transform:uppercase; }
+.header-div   { color:#404040; font-weight:300; }
+.header-sub   { font-family:'IBM Plex Mono','SF Mono',ui-monospace,monospace; font-size:11.5px; color:#8f8f8f; font-weight:600; }
+.header-right { display:flex; align-items:center; gap:10px; }
+.header-engines { display:flex; align-items:center; gap:10px; }
+.header-user  { font-family:'IBM Plex Mono','SF Mono',ui-monospace,monospace; font-size:11.5px; color:#a3a3a3; }
+.logout-btn   { padding:5px 11px; background:#1c1c1c; border:1px solid #2b2b2b;
+  color:#e5e5e5; border-radius:2px; cursor:pointer; font-family:'IBM Plex Mono','SF Mono',ui-monospace,monospace; font-size:11px; font-weight:700; }
+.logout-btn:hover { background:#262626; border-color:#525252; color:#ffffff; }
 
-/* ── Sidebar (dark) ──────────────────────────────────────────── */
-.admin-sidebar { width:200px; background:#1c3c63; display:flex; flex-direction:column;
-  padding:14px 10px; gap:3px; flex-shrink:0; overflow-y:auto; }
-.nav-item { display:flex; align-items:center; gap:11px; padding:10px 12px;
-  background:transparent; border:none; color:#a8c4e2; cursor:pointer;
-  text-align:left; font-size:13.5px; font-weight:600; border-radius:3px;
-  transition:background .12s, color .12s; width:100%; }
-.nav-item:hover  { background:rgba(255,255,255,.07); color:#fff; }
-.nav-item.active { background:#2f6fb0; color:#fff; }
+/* ── Sidebar ─────────────────────────────────────────────────── */
+.admin-sidebar { width:204px; background:#141414; border-right:1px solid #2b2b2b; display:flex; flex-direction:column;
+  padding:10px 8px; gap:2px; flex-shrink:0; overflow-y:auto; }
+.nav-item { display:flex; align-items:center; gap:10px; padding:7px 10px;
+  background:transparent; border:1px solid transparent; border-left:2px solid transparent; color:#8f8f8f; cursor:pointer;
+  text-align:left; font-family:'IBM Plex Mono','SF Mono',ui-monospace,monospace; font-size:11.5px; font-weight:600; border-radius:1px;
+  transition:background .1s, color .1s; width:100%; }
+.nav-item:hover  { background:#1c1c1c; color:#ebebeb; }
+.nav-item.active { background:#1c1c1c; border-color:#2b2b2b; border-left-color:#e5e5e5; color:#ebebeb; }
+.nav-code { display:inline-flex; align-items:center; justify-content:center; width:22px; height:18px; background:#0d0d0d; border:1px solid #2b2b2b; border-radius:1px; font-size:9.5px; font-weight:800; color:#8f8f8f; }
+.nav-item.active .nav-code { background:#e5e5e5; border-color:#e5e5e5; color:#0d0d0d; }
 .nav-label { flex:1; }
+.sc-binary-wrap { display:inline-flex; align-items:center; gap:0; border:1px solid #2b2b2b; background:#141414; border-radius:2px; overflow:hidden; }
+.sc-binary-lbl { font-family:'IBM Plex Mono','SF Mono',ui-monospace,monospace; font-size:9.5px; font-weight:700; color:#8f8f8f; padding:0 8px; letter-spacing:.04em; }
+.sc-binary-btn { display:inline-flex; align-items:center; gap:3px; padding:5px 8px; border:none; border-left:1px solid #2b2b2b; font-family:'IBM Plex Mono','SF Mono',ui-monospace,monospace; font-size:10px; font-weight:800; cursor:pointer; }
+.sc-binary-on { background:#e5e5e5; color:#0d0d0d; }
+.sc-binary-off { background:#262626; color:#ebebeb; }
+.sc-binary-idle { background:#141414; color:#6e6e6e; }
+.ov-sub-heading { font-family:'IBM Plex Mono','SF Mono',ui-monospace,monospace; font-size:10.5px; font-weight:700; letter-spacing:.06em; color:#8f8f8f; margin:16px 0 8px; }
+.rule-strip { display:flex; flex-wrap:wrap; gap:8px 16px; padding:8px 12px; background:#141414; border:1px solid #2b2b2b; border-left:3px solid #ef4444; border-radius:1px; font-family:'IBM Plex Mono','SF Mono',ui-monospace,monospace; font-size:10.5px; color:#a3a3a3; margin-bottom:12px; }
+.rule-strip strong { color:#ebebeb; }
+.txt-crit { color:#ef4444 !important; font-weight:800; }
+.mono-sub { font-family:'IBM Plex Mono','SF Mono',ui-monospace,monospace; font-size:10.5px; }
 
-/* ── Main (light blue, no outer card) ────────────────────────── */
-.admin-main { flex:1; overflow:auto; padding:24px 26px; }
+/* ── Main workspace ──────────────────────────────────────────── */
+.admin-main { flex:1; min-width:0; overflow:auto; padding:16px 20px; background:#0d0d0d; }
 
 /* ── Section heading ─────────────────────────────────────────── */
-.section-heading { font-size:19px; font-weight:700; color:#16335a; margin:0; }
+.section-heading { font-family:'IBM Plex Mono','SF Mono',ui-monospace,monospace; font-size:15px; font-weight:700; letter-spacing:.03em; text-transform:uppercase; color:#ebebeb; margin:0; }
 
 /* ── Toolbar ─────────────────────────────────────────────────── */
-.tbl-toolbar  { display:flex; align-items:center; justify-content:space-between; margin-bottom:16px; gap:12px; }
-.toolbar-right { display:flex; align-items:center; gap:10px; }
-.search-form  { display:flex; gap:6px; }
-.search-input { padding:8px 12px; border:1px solid #b6c4d6; border-radius:3px;
-  font-size:13px; width:210px; background:#fff; }
-.search-input:focus { outline:none; border-color:#1f4e87; }
+.tbl-toolbar  { display:flex; align-items:center; justify-content:space-between; margin-bottom:10px; gap:10px; }
+.toolbar-right { display:flex; align-items:center; gap:8px; }
+.search-form  { display:flex; gap:5px; }
+.search-input { padding:5px 9px; border:1px solid #2b2b2b; border-radius:2px;
+  font-family:'IBM Plex Mono','SF Mono',ui-monospace,monospace; font-size:11.5px; width:220px; background:#141414; color:#ebebeb; }
+.search-input:focus { outline:none; border-color:#737373; }
 
-/* ── Data container — same shape as the Shelters table, navy header ── */
-.tbl-wrap { overflow:auto; border:1px solid #c3d2e4; background:#fff; border-radius:6px; }
-.data-tbl { width:100%; border-collapse:collapse; font-size:13px; font-variant-numeric:tabular-nums; }
-.data-tbl th { background:#1f4e87; color:#fff; font-weight:700; font-size:11.5px;
-  text-transform:uppercase; letter-spacing:.4px; padding:12px 15px;
-  border-bottom:1px solid #173e6c; text-align:left; white-space:nowrap; }
-.data-tbl td { padding:11px 15px; border-bottom:1px solid #eef3f9; vertical-align:middle; }
+/* ── Data container (ultra-dense 28-30px industrial grid table) ── */
+.tbl-wrap { max-width:100%; overflow-x:auto; overflow-y:auto; border:1px solid #2b2b2b; background:#141414; border-radius:2px; }
+.data-tbl { width:100%; table-layout:auto; border-collapse:collapse; font-size:11.5px; font-variant-numeric:tabular-nums; color:#e5e5e5; }
+.data-tbl th { background:#181818; color:#8f8f8f; font-family:'IBM Plex Mono','SF Mono',ui-monospace,monospace; font-weight:700; font-size:10px;
+  text-transform:uppercase; letter-spacing:.05em; padding:7px 8px;
+  border-bottom:1px solid #2b2b2b; border-right:1px solid #222222; text-align:left; white-space:nowrap; }
+.data-tbl td { padding:5px 8px; height:29px; border-bottom:1px solid #222222; border-right:1px solid #1e1e1e; vertical-align:middle; word-break:break-word; }
 .data-tbl tr:last-child td { border-bottom:none; }
-.data-tbl tr:hover td { background:#f5f9ff; }
-.mono       { font-family:monospace; font-size:12px; color:#555; }
-.dim        { color:#8a9ab0; }
-.small-date { font-size:12px; color:#8a9ab0; white-space:nowrap; }
-.notes-cell { max-width:180px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.data-tbl tr:hover td { background:#1c1c1c; }
+.mono       { font-family:'IBM Plex Mono','SF Mono',ui-monospace,monospace; font-size:11px; color:#d4d4d4; max-width:120px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.dim        { color:#6e6e6e; }
+.small-date { font-family:'IBM Plex Mono','SF Mono',ui-monospace,monospace; font-size:10.5px; color:#8f8f8f; white-space:nowrap; }
+.notes-cell { max-width:140px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .actions    { white-space:nowrap; }
 
-/* ── Badges ──────────────────────────────────────────────────── */
-/* Role is metadata, not status → mono. Colour is reserved for report status. */
-.role-badge    { padding:2px 8px; border-radius:3px; font-size:11px; font-weight:700;
-  text-transform:uppercase; letter-spacing:.4px; background:#eef1f6; color:#3a4a5e;
-  border:1px solid #d8dfe8; }
+/* ── Status & Role indicators (aligned 1:1 with /gov: boxless single-red + grayscale) ── */
+.role-badge    { padding:0; border:none; background:transparent; font-family:'IBM Plex Mono','SF Mono',ui-monospace,monospace; font-size:10px; font-weight:700;
+  text-transform:uppercase; letter-spacing:.04em; color:#d4d4d4; }
 
-/* Safe = green, Rescued = blue. Every other status is red, graduated by
-   importance — darker red = more important (missing > need_help > injured >
-   potentially_missing > awaiting_response > deceased). */
-.status-badge { padding:2px 8px; border-radius:3px; font-size:11px; font-weight:700; background:#fde8e8; }
-.st-safe      { background:#e8f9ee; color:#1a7a3f; }
-.st-rescued   { background:#e8f4fd; color:#1a7abf; }
-.st-missing, .st-verified_missing { color:#5c0d0d; }
-.st-need_help           { color:#7d1818; }
-.st-injured             { color:#9c2424; }
-.st-potentially_missing { color:#b53636; }
-.st-awaiting_response   { color:#c75050; }
-.st-deceased            { color:#cf6a6a; }
+.status-badge { padding:0; border:none; background:transparent; font-family:'IBM Plex Mono','SF Mono',ui-monospace,monospace; font-size:10px; font-weight:800; text-transform:uppercase; letter-spacing:.04em; color:#a3a3a3; }
+.st-safe, .st-rescued, .st-deceased { color:#a3a3a3; }
+.st-missing, .st-verified_missing, .st-need_help, .st-injured, .st-potentially_missing, .st-awaiting_response { color:#ef4444; }
 
-.pill-green { padding:2px 8px; border-radius:3px; font-size:11px; font-weight:700;
-  background:#e8f9ee; color:#1a7a3f; }
-.pill-grey  { padding:2px 8px; border-radius:3px; font-size:11px; font-weight:700;
-  background:#f0f0f0; color:#666; }
+.pill-green { padding:0; border:none; background:transparent; font-family:'IBM Plex Mono','SF Mono',ui-monospace,monospace; font-size:10px; font-weight:800; text-transform:uppercase; color:#ef4444; }
+.pill-grey  { padding:0; border:none; background:transparent; font-family:'IBM Plex Mono','SF Mono',ui-monospace,monospace; font-size:10px; font-weight:700; text-transform:uppercase; color:#737373; }
 
-/* Audit action is metadata, not status → mono. */
-.action-badge { padding:2px 8px; border-radius:3px; font-size:11px; font-weight:700;
-  background:#eef1f6; color:#3a4a5e; border:1px solid #d8dfe8; }
+.action-badge { padding:0; border:none; background:transparent; font-family:'IBM Plex Mono','SF Mono',ui-monospace,monospace; font-size:10px; font-weight:700; text-transform:uppercase; color:#d4d4d4; }
 
-/* ── Buttons ─────────────────────────────────────────────────── */
-/* One institutional blue for every button. Filled = primary action,
-   outline = secondary; danger stays red as a destructive-action safety signal. */
-.btn { padding:8px 15px; border-radius:3px; cursor:pointer;
-  font-size:13px; font-weight:600; transition:background .12s, opacity .12s;
-  background:#fff; color:#1f4e87; border:1px solid #1f4e87; }
-.btn:hover:not(:disabled) { background:#eef3fa; }
-.btn:disabled { opacity:.5; cursor:not-allowed; }
-.btn-primary  { background:#1f4e87; color:#fff; }
-.btn-primary:hover:not(:disabled) { background:#173e6c; }
-.btn-ghost    { background:#fff; color:#1f4e87; border-color:#1f4e87; }
-.btn-ghost:hover:not(:disabled)  { background:#eef3fa; }
-.btn-danger   { background:#a5281b; color:#fff; border-color:#a5281b; }
-.btn-danger:hover:not(:disabled) { background:#871f15; }
-.btn-sm       { padding:7px 13px; font-size:12.5px; }
-.btn-xs       { padding:4px 9px; font-size:11px; }
-.btn-edit     { background:#1f4e87; color:#fff; }
-.btn-edit:hover:not(:disabled) { background:#173e6c; }
-.btn-del      { background:#fff; color:#1f4e87; border-color:#1f4e87; }
-.btn-del:hover:not(:disabled)  { background:#eef3fa; }
+/* ── Buttons (sharp 2px monochrome CTA) ──────────────────────── */
+.btn { padding:5px 11px; border-radius:2px; cursor:pointer;
+  font-family:'IBM Plex Mono','SF Mono',ui-monospace,monospace; font-size:11px; font-weight:700; transition:background .1s, border-color .1s;
+  background:#1c1c1c; color:#e5e5e5; border:1px solid #333333; }
+.btn:hover:not(:disabled) { background:#262626; border-color:#525252; color:#ffffff; }
+.btn:disabled { opacity:.45; cursor:not-allowed; }
+.btn-primary  { background:#e5e5e5; color:#0d0d0d; border-color:#e5e5e5; font-weight:800; }
+.btn-primary:hover:not(:disabled) { background:#ffffff; color:#0d0d0d; }
+.btn-ghost    { background:transparent; color:#b5b5b5; border-color:#333333; }
+.btn-ghost:hover:not(:disabled)  { background:#1c1c1c; color:#ebebeb; }
+.btn-danger   { background:#b91c1c; color:#ffffff; border-color:#b91c1c; }
+.btn-danger:hover:not(:disabled) { background:#991b1b; }
+.btn-sm       { padding:5px 10px; font-size:11px; }
+.btn-xs       { padding:2px 7px; font-size:10px; }
+.btn-edit     { background:#1c1c1c; color:#ebebeb; border-color:#404040; }
+.btn-edit:hover:not(:disabled) { background:#2b2b2b; }
+.btn-del      { background:#241414; color:#f87171; border-color:#522020; }
+.btn-del:hover:not(:disabled)  { background:#381a1a; color:#fecaca; }
 
-/* ── Filter bar (compact, grouped — used by Users/Reports/Disasters/Devices) ── */
-.filter-bar { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:16px; }
-.filter-select { padding:6px 9px; border:1px solid #b6c4d6; border-radius:3px;
-  font-size:12.5px; line-height:1.3; background:#fff; color:#33455c; cursor:pointer;
+/* ── Filter bar ──────────────────────────────────────────────── */
+.filter-bar { display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:10px; }
+.filter-select { padding:4px 8px; border:1px solid #2b2b2b; border-radius:2px;
+  font-family:'IBM Plex Mono','SF Mono',ui-monospace,monospace; font-size:11px; line-height:1.3; background:#141414; color:#e5e5e5; cursor:pointer;
   max-width:190px; }
-.filter-select:hover  { border-color:#7e98b6; }
-.filter-select:focus  { outline:none; border-color:#1f4e87; }
-.filter-clear { margin-left:auto; padding:6px 11px; font-size:12.5px; font-weight:600;
-  background:transparent; border:none; color:#1f4e87; cursor:pointer; border-radius:3px; }
-.filter-clear:hover { background:#eef3fa; }
+.filter-select:hover  { border-color:#525252; }
+.filter-select:focus  { outline:none; border-color:#8f8f8f; }
+.filter-clear { margin-left:auto; padding:4px 9px; font-family:'IBM Plex Mono','SF Mono',ui-monospace,monospace; font-size:11px; font-weight:700;
+  background:transparent; border:1px solid #2b2b2b; color:#e5e5e5; cursor:pointer; border-radius:2px; }
+.filter-clear:hover { background:#1c1c1c; }
 
-/* ── Inline link select ──────────────────────────────────────── */
-.inline-select { font-size:12px; padding:4px 7px; border:1px solid #dbe2ec;
-  border-radius:6px; background:#fff; }
+.inline-select { font-family:'IBM Plex Mono','SF Mono',ui-monospace,monospace; font-size:11px; padding:3px 6px; border:1px solid #2b2b2b;
+  border-radius:2px; background:#141414; color:#e5e5e5; }
 
 /* ── Stats grid ──────────────────────────────────────────────── */
-.stats-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(200px,1fr)); gap:16px; margin-top:16px; }
-.stat-box   { background:#fff; border:1px solid #c3d2e4; border-radius:6px; padding:20px; }
-.stat-num   { font-size:32px; font-weight:800; color:#16335a; line-height:1; }
-.stat-lbl   { font-size:13px; font-weight:700; color:#5a6b80; margin-top:4px; }
-.stat-sub   { font-size:11px; color:#8a9ab0; margin-top:6px; }
+.stats-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(200px,1fr)); gap:10px; margin-top:12px; }
+.stat-box   { background:#141414; border:1px solid #2b2b2b; border-radius:2px; padding:14px; }
+.stat-num   { font-family:'IBM Plex Mono','SF Mono',ui-monospace,monospace; font-size:26px; font-weight:800; color:#ebebeb; line-height:1; }
+.stat-lbl   { font-family:'IBM Plex Mono','SF Mono',ui-monospace,monospace; font-size:11px; font-weight:700; text-transform:uppercase; color:#8f8f8f; margin-top:6px; }
+.stat-sub   { font-size:11px; color:#6e6e6e; margin-top:4px; }
 
-/* ── Pagination (borderless — no extra container) ────────────── */
-.pagination { display:flex; align-items:center; gap:10px; margin-top:14px; padding:0 2px; }
-.page-info  { font-size:12.5px; color:#5a7090; margin-right:auto; font-weight:500; }
+/* ── Pagination ──────────────────────────────────────────────── */
+.pagination { display:flex; align-items:center; gap:8px; margin-top:10px; padding:0 2px; }
+.page-info  { font-family:'IBM Plex Mono','SF Mono',ui-monospace,monospace; font-size:11px; color:#8f8f8f; margin-right:auto; }
 
 /* ── Error / loading ─────────────────────────────────────────── */
-.err-banner { display:flex; align-items:center; gap:10px; padding:10px 14px;
-  background:#fde8e8; border:1px solid #f0b8b8; border-radius:8px; color:#c0392b;
-  font-weight:600; margin-bottom:14px; }
+.err-banner { display:flex; align-items:center; gap:10px; padding:8px 12px;
+  background:#241414; border:1px solid #5c2020; border-radius:2px; color:#fca5a5;
+  font-weight:600; margin-bottom:10px; }
 .err-close  { margin-left:auto; background:none; border:none; cursor:pointer;
-  color:#c0392b; font-size:16px; }
-.loading-msg { color:#8a9ab0; padding:20px 0; }
-.empty-msg   { color:#8a9ab0; padding:20px 0; display:flex; gap:12px; align-items:center; }
+  color:#fca5a5; font-size:15px; }
+.loading-msg { color:#8f8f8f; padding:16px 0; font-family:'IBM Plex Mono','SF Mono',ui-monospace,monospace; font-size:12px; }
+.empty-msg   { color:#8f8f8f; padding:16px 0; display:flex; gap:10px; align-items:center; font-size:12px; }
 
-/* ── Login ───────────────────────────────────────────────────── */
+/* ── Login (pure charcoal, zero gradient) ────────────────────── */
 .login-wrap { min-height:100vh; display:flex; align-items:center; justify-content:center;
-  background:linear-gradient(135deg,#0f2a48 0%,#1a5280 100%); }
-.login-card { width:380px; background:#fff; border-radius:8px; padding:40px 36px;
-  border-top:4px solid #1a3a5c; box-shadow:0 10px 40px rgba(0,0,0,.3); }
-.login-logo { text-align:center; margin-bottom:28px; }
-.crest      { display:inline-flex; align-items:center; justify-content:center; width:52px; height:52px;
-  background:#1a3a5c; color:#fff; font-size:28px; font-weight:700; border-radius:6px; margin-bottom:14px; }
-.login-logo h1 { font-size:21px; font-weight:800; color:#1a3a5c; margin:0; letter-spacing:.3px; }
-.login-sub  { font-size:13px; color:#8a9ab0; margin:4px 0 0; }
-.classification { margin-top:14px; font-size:10px; font-weight:700; letter-spacing:1px;
-  color:#c0392b; padding:5px 0; border-top:1px solid #eef0f3; border-bottom:1px solid #eef0f3; }
+  background:#0d0d0d; }
+.login-card { width:380px; background:#141414; border:1px solid #2b2b2b; border-radius:2px; padding:34px 30px;
+  border-top:2px solid #e5e5e5; color:#ebebeb; }
+.login-logo { text-align:center; margin-bottom:24px; }
+.crest      { display:inline-flex; align-items:center; justify-content:center; width:46px; height:46px;
+  background:#1c1c1c; border:1px solid #404040; color:#ebebeb; font-size:24px; font-weight:800; border-radius:2px; margin-bottom:12px; }
+.login-logo h1 { font-family:'IBM Plex Mono','SF Mono',ui-monospace,monospace; font-size:18px; font-weight:800; color:#ebebeb; margin:0; letter-spacing:.04em; text-transform:uppercase; }
+.login-sub  { font-size:12px; color:#8f8f8f; margin:4px 0 0; }
+.classification { margin-top:12px; font-family:'IBM Plex Mono','SF Mono',ui-monospace,monospace; font-size:10px; font-weight:700; letter-spacing:1px;
+  color:#f87171; padding:5px 0; border-top:1px solid #2b2b2b; border-bottom:1px solid #2b2b2b; }
 .login-form    { display:flex; flex-direction:column; }
-.field-label   { font-size:12px; font-weight:700; color:#4a6280; margin-bottom:4px;
-  text-transform:uppercase; letter-spacing:.4px; }
-.field-note    { font-size:11px; text-transform:none; color:#8a9ab0; font-weight:400; }
-.login-input   { padding:10px 13px; border:1px solid #c5d3e0; border-radius:7px;
-  font-size:14px; color:#1a3a5c; background:#fff; width:100%;
-  box-sizing:border-box; transition:border-color .15s; }
-.login-input:focus { outline:none; border-color:#1a7abf; }
-.login-error { margin:10px 0 0; padding:8px 12px; background:#fde8e8;
-  border-radius:6px; font-size:13px; color:#c0392b; font-weight:600; }
-.login-btn   { margin-top:20px; padding:12px; background:#1a3a5c; color:#fff;
-  border:none; border-radius:8px; font-size:15px; font-weight:700;
-  cursor:pointer; transition:background .15s; }
-.login-btn:hover:not(:disabled) { background:#0f2a48; }
-.login-btn:disabled { opacity:.6; cursor:not-allowed; }
-.login-note  { text-align:center; font-size:12px; color:#8a9ab0; margin-top:20px; }
+.field-label   { font-family:'IBM Plex Mono','SF Mono',ui-monospace,monospace; font-size:10.5px; font-weight:700; color:#a3a3a3; margin-bottom:4px;
+  text-transform:uppercase; letter-spacing:.04em; }
+.field-note    { font-size:10.5px; text-transform:none; color:#737373; font-weight:400; }
+.login-input   { padding:8px 10px; border:1px solid #2b2b2b; border-radius:2px;
+  font-family:'IBM Plex Mono','SF Mono',ui-monospace,monospace; font-size:12.5px; color:#ebebeb; background:#0d0d0d; width:100%;
+  box-sizing:border-box; }
+.login-input:focus { outline:none; border-color:#737373; }
+.login-error { margin:10px 0 0; padding:7px 10px; background:#241414; border:1px solid #5c2020;
+  border-radius:2px; font-size:12px; color:#fca5a5; font-weight:600; }
+.login-btn   { margin-top:16px; padding:10px; background:#e5e5e5; color:#0d0d0d;
+  border:none; border-radius:2px; font-family:'IBM Plex Mono','SF Mono',ui-monospace,monospace; font-size:12.5px; font-weight:800; text-transform:uppercase;
+  cursor:pointer; }
+.login-btn:hover:not(:disabled) { background:#ffffff; }
+.login-btn:disabled { opacity:.5; cursor:not-allowed; }
+.login-note  { text-align:center; font-size:11px; color:#6e6e6e; margin-top:16px; }
 
-/* ── Modal ───────────────────────────────────────────────────── */
-.modal-overlay { position:fixed; inset:0; background:rgba(0,0,0,.45);
+/* ── Modal (solid dark overlay, flat surface) ────────────────── */
+.modal-overlay { position:fixed; inset:0; background:rgba(0,0,0,.78);
   display:flex; align-items:center; justify-content:center; z-index:1000; }
-.modal-card  { background:#fff; border-radius:12px; width:480px; max-width:96vw;
-  max-height:90vh; overflow-y:auto; box-shadow:0 20px 60px rgba(0,0,0,.25); }
+.modal-card  { background:#141414; border:1px solid #363636; color:#ebebeb; border-radius:2px; width:480px; max-width:96vw;
+  max-height:90vh; overflow-y:auto; }
 .modal-sm    { width:380px; }
 .modal-header{ display:flex; align-items:center; justify-content:space-between;
-  padding:18px 22px 14px; border-bottom:1px solid #e8eef4; }
-.modal-header h3 { margin:0; font-size:16px; font-weight:700; color:#1a3a5c; }
-.modal-close { background:none; border:none; font-size:18px; cursor:pointer; color:#8a9ab0; }
-.modal-form  { display:flex; flex-direction:column; gap:8px; padding:18px 22px; }
-.modal-actions { display:flex; gap:10px; justify-content:flex-end; margin-top:12px;
-  padding-top:14px; border-top:1px solid #e8eef4; }
-.req         { color:#c0392b; }
-.checkbox-row { display:flex; align-items:center; gap:8px; font-size:13px; color:#4a6280;
+  padding:14px 18px 10px; border-bottom:1px solid #2b2b2b; }
+.modal-header h3 { margin:0; font-family:'IBM Plex Mono','SF Mono',ui-monospace,monospace; font-size:13.5px; font-weight:800; text-transform:uppercase; color:#ebebeb; }
+.modal-close { background:none; border:none; font-size:16px; cursor:pointer; color:#8f8f8f; }
+.modal-close:hover { color:#ebebeb; }
+.modal-form  { display:flex; flex-direction:column; gap:8px; padding:14px 18px; }
+.modal-actions { display:flex; gap:8px; justify-content:flex-end; margin-top:10px;
+  padding-top:12px; border-top:1px solid #2b2b2b; }
+.req         { color:#f87171; }
+.checkbox-row { display:flex; align-items:center; gap:8px; font-size:12.5px; color:#d4d4d4;
   font-weight:600; cursor:pointer; }
-.confirm-msg { padding:16px 22px; color:#4a6280; line-height:1.5; margin:0; }
+.confirm-msg { padding:14px 18px; color:#d4d4d4; line-height:1.5; margin:0; }
 </style>

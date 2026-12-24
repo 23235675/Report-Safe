@@ -9,6 +9,9 @@ const { boundingBox } = require('../services/reportStore');
 const { haversineKm } = require('../lib/geo');
 const { ShelterQuerySchema, ShelterCreateSchema, ShelterUpdateSchema } = require('../lib/zodSchemas');
 const { mapId, unwrap } = require('../lib/mongoMap');
+const { logger } = require('../lib/logger');
+
+const GEO_SCAN_CAP = 5000;
 
 module.exports = function createSheltersRouter() {
   const router = express.Router();
@@ -30,7 +33,7 @@ module.exports = function createSheltersRouter() {
         const bb = boundingBox(lat, lng, radius);
         filter.lat = { $gte: bb.latMin, $lte: bb.latMax };
         filter.lng = { $gte: bb.lngMin, $lte: bb.lngMax };
-        const docs = await collection('shelters').find(filter).toArray();
+        const docs = await collection('shelters').find(filter).limit(GEO_SCAN_CAP).toArray();
         const within = [];
         for (const d of docs) {
           const distance_km = haversineKm(lat, lng, d.lat, d.lng);
@@ -43,7 +46,7 @@ module.exports = function createSheltersRouter() {
       const docs = await collection('shelters').find(filter).sort({ name: 1 }).toArray();
       return res.json({ ok: true, data: docs.map(mapId) });
     } catch (err) {
-      console.error('[routes/shelters GET /] failed:', err);
+      logger.error('[routes/shelters GET /] failed:', err);
       return res.status(500).json({ error: 'Internal server error' });
     }
   });
@@ -55,7 +58,7 @@ module.exports = function createSheltersRouter() {
       if (!doc) return res.status(404).json({ error: 'Shelter not found' });
       return res.json({ ok: true, data: mapId(doc) });
     } catch (err) {
-      console.error('[routes/shelters GET /:id] failed:', err);
+      logger.error('[routes/shelters GET /:id] failed:', err);
       return res.status(500).json({ error: 'Internal server error' });
     }
   });
@@ -84,7 +87,7 @@ module.exports = function createSheltersRouter() {
       logAudit({ action: 'shelter.create', entity: 'shelters', entityId: id, details: { name, type, source } });
       return res.status(201).json({ ok: true, data: mapId(doc) });
     } catch (err) {
-      console.error('[routes/shelters POST /] failed:', err);
+      logger.error('[routes/shelters POST /] failed:', err);
       return res.status(500).json({ error: 'Internal server error' });
     }
   });
@@ -115,7 +118,7 @@ module.exports = function createSheltersRouter() {
       logAudit({ action: 'shelter.update', entity: 'shelters', entityId: req.params.id, details: parsed.data });
       return res.json({ ok: true, data: mapId(doc) });
     } catch (err) {
-      console.error('[routes/shelters PUT /:id] failed:', err);
+      logger.error('[routes/shelters PUT /:id] failed:', err);
       return res.status(500).json({ error: 'Internal server error' });
     }
   });
@@ -129,7 +132,7 @@ module.exports = function createSheltersRouter() {
       logAudit({ action: 'shelter.deactivate', entity: 'shelters', entityId: req.params.id });
       return res.json({ ok: true });
     } catch (err) {
-      console.error('[routes/shelters DELETE /:id] failed:', err);
+      logger.error('[routes/shelters DELETE /:id] failed:', err);
       return res.status(500).json({ error: 'Internal server error' });
     }
   });

@@ -1,11 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import {
   View, Text, TextInput, TouchableOpacity, StyleSheet,
-  ScrollView, Switch, Alert, ActivityIndicator,
+  ScrollView, Switch, Alert, ActivityIndicator, Platform,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { userStorage } from '../db/userStorage';
-import { setAuthSession, clearAuthSession, loginUser, registerUser, setResponderProfile } from '../api/apiClient';
+import { setAuthSession, clearAuthSession, loginUser, registerUser, setResponderProfile, deleteAccount } from '../api/apiClient';
 import { isValidHKID, normalizeHKID, normalizePhone } from '../utils/hkid';
 import { C, R, SHADOW } from '../theme';
 import { useTranslation } from '../i18n';
@@ -21,6 +21,9 @@ interface UserProfile {
   personal_id?: string | null;
   privacy_consent: boolean;
   user_type?: string;
+  responder_opt_in?: boolean;
+  responder_skills?: ('cpr' | 'aed' | 'fire')[];
+  responder_max_radius_km?: number;
 }
 
 type Mode = 'login' | 'register' | 'profile';
@@ -78,11 +81,22 @@ export default function AccountScreen(): React.JSX.Element {
     setRespErr('');
     setRespBusy(true);
     try {
+      const skills = [...respSkills];
       await setResponderProfile({
         responder_opt_in: respOptIn,
-        responder_skills: [...respSkills],
+        responder_skills: skills,
         responder_max_radius_km: respRadius,
       });
+      if (profile) {
+        const updated: UserProfile = {
+          ...profile,
+          responder_opt_in: respOptIn,
+          responder_skills: skills,
+          responder_max_radius_km: respRadius,
+        };
+        setProfile(updated);
+        userStorage.set(USER_KEY, JSON.stringify(updated));
+      }
       setRespSaved(true);
       setTimeout(() => setRespSaved(false), 2500);
     } catch (e: any) {
@@ -171,22 +185,56 @@ export default function AccountScreen(): React.JSX.Element {
     }
   }
 
+  function performSignOut() {
+    userStorage.remove(USER_KEY);
+    clearAuthSession();
+    setProfile(null);
+    setMode('login');
+    setPhone('');
+    setRegForm({ phone: '', name: '', gender: '', personal_id: '', email: '', privacy_consent: false });
+  }
+
   // ── LOGOUT ──
   function handleLogout() {
+    if (Platform.OS === 'web') {
+      const ok = typeof window !== 'undefined' && typeof window.confirm === 'function'
+        ? window.confirm(t('account.signOutConfirm'))
+        : true;
+      if (ok) performSignOut();
+      return;
+    }
     Alert.alert(t('account.signOutTitle'), t('account.signOutConfirm'), [
       { text: t('common.cancel'), style: 'cancel' },
-      {
-        text: t('account.signOut'),
-        style: 'destructive',
-        onPress: () => {
-          userStorage.remove(USER_KEY);
-          clearAuthSession();
-          setProfile(null);
-          setMode('login');
-          setPhone('');
-          setRegForm({ phone: '', name: '', gender: '', personal_id: '', email: '', privacy_consent: false });
-        },
-      },
+      { text: t('account.signOut'), style: 'destructive', onPress: performSignOut },
+    ]);
+  }
+
+  // ── PDPO ERASURE ──
+  async function executeDeleteAccount() {
+    setLoading(true);
+    setError('');
+    try {
+      await deleteAccount();
+      performSignOut();
+    } catch (e: any) {
+      setError(e?.message || 'Failed to delete account');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function handleDeleteAccount() {
+    const msg = 'Permanently delete your account and erase personal data (PDPO DPP6)?';
+    if (Platform.OS === 'web') {
+      const ok = typeof window !== 'undefined' && typeof window.confirm === 'function'
+        ? window.confirm(msg)
+        : true;
+      if (ok) executeDeleteAccount();
+      return;
+    }
+    Alert.alert('Delete Account', msg, [
+      { text: t('common.cancel'), style: 'cancel' },
+      { text: 'Delete', style: 'destructive', onPress: () => { executeDeleteAccount(); } },
     ]);
   }
 
@@ -469,6 +517,10 @@ export default function AccountScreen(): React.JSX.Element {
             <TouchableOpacity onPress={handleLogout} style={S.signOutBtn} activeOpacity={0.85}>
               <Ionicons name="log-out-outline" size={18} color={C.critical} />
               <Text style={S.signOutText}>{t('account.signOut')}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={handleDeleteAccount} disabled={loading} style={[S.signOutBtn, { marginTop: 0 }]} activeOpacity={0.85}>
+              <Ionicons name="trash-outline" size={18} color={C.critical} />
+              <Text style={S.signOutText}>Delete Account (PDPO)</Text>
             </TouchableOpacity>
           </>
         ) : null}

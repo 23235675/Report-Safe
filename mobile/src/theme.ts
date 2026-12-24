@@ -36,47 +36,52 @@ export const C = {
   amberDim:    '#F1F5F9',
   amberBorder: '#CBD5E1',
 
-  /* Status hues — mirror web :root exactly (citizen UI ↔ admin parity). */
+  /* Status hues — Public Family 3-hue WCAG AA palette (mirrors web main.css). */
 
   /* Status: Safe — green */
-  safe:        '#1a7a3f',
-  safeDim:     '#e8f9ee',
-  safeBorder:  '#a7e0bd',
+  safe:        '#15803D',
+  safeDim:     '#ECFDF5',
+  safeBorder:  '#A7F3D0',
 
-  /* Status: Injured — amber/brown */
-  injured:        '#9a5f00',
-  injuredDim:     '#fff4e0',
-  injuredBorder:  '#f0d49a',
+  /* Status: Injured — amber */
+  injured:        '#B45309',
+  injuredDim:     '#FFFBEB',
+  injuredBorder:  '#FDE68A',
 
   /* Status: Need Help / Critical — red */
-  critical:        '#c0392b',
-  criticalDim:     '#fde8e8',
-  criticalBorder:  '#f3b0b0',
+  critical:        '#DC2626',
+  criticalDim:     '#FEF2F2',
+  criticalBorder:  '#FECACA',
 
   /* Status: Awaiting Response — amber */
-  awaiting:        '#9a5f00',
-  awaitingDim:     '#fff4e0',
-  awaitingBorder:  '#f0d49a',
+  awaiting:        '#B45309',
+  awaitingDim:     '#FFFBEB',
+  awaitingBorder:  '#FDE68A',
 
   /* Status: Potentially Missing — amber */
-  potMissing:        '#9a5f00',
-  potMissingDim:     '#fff4e0',
-  potMissingBorder:  '#f0d49a',
+  potMissing:        '#B45309',
+  potMissingDim:     '#FFFBEB',
+  potMissingBorder:  '#FDE68A',
 
   /* Status: Missing / Unknown — red */
-  missing:        '#c0392b',
-  missingDim:     '#fde8e8',
-  missingBorder:  '#f3b0b0',
+  missing:        '#DC2626',
+  missingDim:     '#FEF2F2',
+  missingBorder:  '#FECACA',
 
-  /* Status: Rescued — blue */
-  rescued:        '#1a7abf',
-  rescuedDim:     '#e8f4fd',
-  rescuedBorder:  '#b3dcf3',
+  /* Status: Rescued — pine teal */
+  rescued:        '#0F766E',
+  rescuedDim:     '#F0FDFA',
+  rescuedBorder:  '#99F6E4',
 
-  /* Status: Deceased — gray */
-  deceased:        '#555555',
-  deceasedDim:     '#f0f0f0',
-  deceasedBorder:  '#d0d0d0',
+  /* Status: Deceased — neutral gray */
+  deceased:        '#52525B',
+  deceasedDim:     '#F4F4F5',
+  deceasedBorder:  '#D4D4D8',
+
+  /* Privacy tier — strictly neutral slate (never red/triage alarm hue) */
+  privacyCoarse:       '#475569',
+  privacyCoarseDim:    '#F1F5F9',
+  privacyCoarseBorder: '#CBD5E1',
 
   /* Disaster — near-black navy (web --disaster) */
   disaster:        '#0F172A',
@@ -194,9 +199,9 @@ export const VISIBILITY: Record<VisibilityTier, {
     color: C.safe, dim: C.safeDim, border: C.safeBorder,
   },
   coarse: {
-    icon: 'globe-outline', label: 'Public · ~1 km', short: 'Public ~1 km',
-    detail: 'Public & family see an approximate location only (±1 km). Medical notes hidden.',
-    color: C.missing, dim: C.missingDim, border: C.missingBorder,
+    icon: 'globe-outline', label: 'Public · 500m circle', short: 'Public 500m',
+    detail: 'Public & family see a 500m privacy circle only. Medical notes hidden.',
+    color: C.privacyCoarse, dim: C.privacyCoarseDim, border: C.privacyCoarseBorder,
   },
   rescue: {
     icon: 'lock-closed', label: 'Rescue-only · exact GPS', short: 'Rescue-only',

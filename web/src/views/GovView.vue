@@ -1,21 +1,196 @@
 <script setup>
-import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue';
-import { getRescueView, getDisasters, getShelters, createIncident, getActiveIncidents, resolveIncident, getHeatmap } from '../api.js';
+import { ref, computed, onMounted, onUnmounted, nextTick, watch } from 'vue';
+import { ChevronDown, ChevronUp, PanelBottomClose, PanelBottomOpen, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, User, X } from 'lucide-vue-next';
+import {
+  getRescueView,
+  getDisasters,
+  getShelters,
+  createIncident,
+  getActiveIncidents,
+  resolveIncident,
+  getHeatmap,
+  triggerDisaster,
+  deactivateDisaster,
+  getDisasterSituational,
+  getRescuerId,
+  setRescuerCallsign,
+  listMissingPersons,
+  createMissingPerson,
+  updateMissingPerson,
+  closeMissingPerson,
+} from '../api.js';
 import { GOV_TOKEN_KEY } from '../router/index.js';
 import { useSocket } from '../socket.js';
 import TriageRow from '../components/TriageRow.vue';
-import LeafletMap from '../components/LeafletMap.vue';
-import StatusIcon from '../components/StatusIcon.vue';
-import StatusBadge from '../components/StatusBadge.vue';
+import MapLibreMap from '../components/MapLibreMap.vue';
 import DangerZoneSidebar from '../components/gov/DangerZoneSidebar.vue';
-import { STATUS_SHORT, STATUS_COLOR_VIVID } from '../iconography.js';
+import SituationalSummaryPanel from '../components/gov/SituationalSummaryPanel.vue';
+import TimelineScrubberPanel from '../components/gov/TimelineScrubberPanel.vue';
+import ForecastPanel from '../components/gov/ForecastPanel.vue';
+import Building3DModal from '../components/gov/Building3DModal.vue';
+import { clearGovOverlay } from '../composables/useGovForecastOverlay.js';
+import { STATUS_SHORT } from '../iconography.js';
 
 // ── Auth ──────────────────────────────────────────────────────────
 const token         = ref(sessionStorage.getItem(GOV_TOKEN_KEY) || '');
 const needsAuth     = ref(!token.value);
 const passwordInput = ref('');
+const operatorCallsign = ref(getRescuerId());
 const authError     = ref(null);
 const authBusy      = ref(false);
+
+// ── Shared Situational Summary (Q12: single fetch, shared via prop) ──
+const situationalSummary = ref(null);
+const sidebarInitialTab  = ref('ops');
+const tspUnresponsiveCount = computed(() => Number(situationalSummary.value?.headcounts?.unresponsive) || 0);
+
+function openTspRoster() {
+  sidebarInitialTab.value = 'present';
+  activeSection.value = 'clusters';
+}
+
+// ── Manual Disaster Trigger / Deactivate (Q8 / P0-2) ─────────────
+const disasterForm = ref({
+  type: 'fire',
+  description: '',
+  severity: 4,
+  lat: '22.28000',
+  lng: '114.15800',
+  radius_km: 5,
+});
+const disasterBusy = ref(false);
+const disasterMsg  = ref(null);
+const DISASTER_TYPES = [
+  { v: 'fire',      label: 'Fire' },
+  { v: 'flood',     label: 'Flood / Rainstorm' },
+  { v: 'typhoon',   label: 'Typhoon' },
+  { v: 'landslide', label: 'Landslide' },
+  { v: 'earthquake', label: 'Earthquake' },
+  { v: 'tsunami',   label: 'Tsunami' },
+];
+
+function snapDisasterCenter() {
+  disasterForm.value.lat = center.value.lat.toFixed(5);
+  disasterForm.value.lng = center.value.lng.toFixed(5);
+}
+
+async function submitManualDisaster() {
+  disasterMsg.value = null;
+  const lat = Number(disasterForm.value.lat);
+  const lng = Number(disasterForm.value.lng);
+  const radiusKm = Number(disasterForm.value.radius_km);
+  const severity = Number(disasterForm.value.severity);
+  if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lng) || lng < -180 || lng > 180) {
+    disasterMsg.value = { level: 'error', text: 'Enter valid coordinates.' };
+    return;
+  }
+  if (!Number.isFinite(radiusKm) || radiusKm <= 0 || radiusKm > 200) {
+    disasterMsg.value = { level: 'error', text: 'Radius must be between 0.1 and 200 km.' };
+    return;
+  }
+  const confirmed = window.confirm(
+    `Confirm TRIGGER ${disasterForm.value.type.toUpperCase()} (Severity ${severity}, Radius ${radiusKm} km)? This will alert mobile devices inside the zone.`
+  );
+  if (!confirmed) return;
+  disasterBusy.value = true;
+  try {
+    const res = await triggerDisaster({
+      type: disasterForm.value.type,
+      description: disasterForm.value.description.trim() || `${disasterForm.value.type.toUpperCase()} — EOC manual trigger`,
+      severity,
+      lat,
+      lng,
+      radius_km: radiusKm,
+    }, token.value);
+    if (res?.disaster === null) {
+      disasterMsg.value = { level: 'warn', text: res.message || 'Suppressed — an active disaster already covers this area.' };
+    } else {
+      disasterMsg.value = { level: 'info', text: 'Disaster triggered and zone alerts dispatched.' };
+      disasterForm.value.description = '';
+      addAlert(`TRIGGERED: ${disasterForm.value.type.toUpperCase()} (${radiusKm} km)`, 'critical');
+      await fetchAll();
+      await loadShelters();
+    }
+  } catch (e) {
+    disasterMsg.value = { level: 'error', text: e.message || 'Failed to trigger disaster.' };
+  } finally {
+    disasterBusy.value = false;
+  }
+}
+
+async function handleDeactivateDisaster(d) {
+  if (!d?.id) return;
+  const confirmed = window.confirm(
+    `Confirm DEACTIVATE ${(d.type || 'DISASTER').toUpperCase()} (${d.description || d.id.slice(0, 8)})? Mobile Disaster-Mode gates for this zone will lift immediately.`
+  );
+  if (!confirmed) return;
+  try {
+    await deactivateDisaster(d.id, token.value);
+    addAlert(`DEACTIVATED: ${(d.type || 'DISASTER').toUpperCase()}`, 'info');
+    if (selectedDisasterId.value === d.id) selectedDisasterId.value = null;
+    await fetchAll();
+  } catch (e) {
+    addAlert(`Failed to deactivate disaster: ${e.message}`, 'warn');
+  }
+}
+
+// ── Missing Person Case Management (P1-3) ────────────────────────
+const missingCases = ref([]);
+const missingForm  = ref({ name: '', notes: '' });
+const missingBusy  = ref(false);
+const missingMsg   = ref(null);
+
+async function loadMissingCases() {
+  if (!token.value) return;
+  try {
+    missingCases.value = (await listMissingPersons(token.value)).cases || [];
+  } catch { /* non-fatal */ }
+}
+
+async function openMissingCase() {
+  missingMsg.value = null;
+  if (!missingForm.value.name.trim()) {
+    missingMsg.value = { level: 'error', text: 'Person name is required.' };
+    return;
+  }
+  missingBusy.value = true;
+  try {
+    await createMissingPerson({
+      name: missingForm.value.name.trim(),
+      notes: missingForm.value.notes.trim() || null,
+      last_seen_lat: center.value.lat,
+      last_seen_lng: center.value.lng,
+    }, token.value);
+    missingForm.value = { name: '', notes: '' };
+    missingMsg.value = { level: 'info', text: 'Missing-person case opened.' };
+    addAlert('MISSING CASE opened and broadcast to EOC', 'warn');
+    await loadMissingCases();
+  } catch (e) {
+    missingMsg.value = { level: 'error', text: e.message || 'Failed to open case.' };
+  } finally {
+    missingBusy.value = false;
+  }
+}
+
+async function markCaseInvestigating(c) {
+  try {
+    await updateMissingPerson(c.id, { case_status: 'investigating' }, token.value);
+    await loadMissingCases();
+  } catch (e) {
+    addAlert(`Failed to update case: ${e.message}`, 'warn');
+  }
+}
+
+async function handleCloseMissingCase(c) {
+  if (!window.confirm(`Close missing-person case for ${c.name}?`)) return;
+  try {
+    await closeMissingPerson(c.id, token.value);
+    addAlert(`MISSING CASE closed: ${c.name}`, 'info');
+    await loadMissingCases();
+  } catch (e) {
+    addAlert(`Failed to close case: ${e.message}`, 'warn');
+  }
+}
 
 // ── Map / query state ─────────────────────────────────────────────
 const center = ref({ lat: 22.3193, lng: 114.1694 }); // Hong Kong
@@ -28,9 +203,53 @@ const disasters   = ref([]);
 const shelters    = ref([]);
 const sheltersGlobal = ref([]); // unscoped by disaster — fixed wide radius
 const loading     = ref(false);
+const dockTab       = ref('timeline');
+const leftCollapsed  = ref(false);
+const rightCollapsed = ref(false);
+const dockCollapsed  = ref(false);
+const logCollapsed   = ref(false);
+const activeBuildingModal = ref(null);
+
+function onBuildingClick(payload) {
+  if (!payload?.building || !payload?.activeGrid) return;
+  activeBuildingModal.value = payload;
+}
+
+function onBuildingPersonSelect(reportId) {
+  if (!reportId) return;
+  selectedPersonId.value = reportId;
+}
+
+const workspaceGridStyle = computed(() => {
+  const cols = [];
+  if (!leftCollapsed.value) cols.push('308px');
+  cols.push('minmax(480px, 1fr)');
+  if (!rightCollapsed.value) cols.push('318px');
+  return { gridTemplateColumns: cols.join(' ') };
+});
+
+function detailStatusClass(st) {
+  if (['need_help', 'missing', 'verified_missing', 'injured', 'potentially_missing', 'awaiting_response'].includes(st)) return 'st-crit';
+  return 'st-mono';
+}
+
+function genderSymbol(g) {
+  const norm = String(g || '').trim().toLowerCase();
+  if (norm === 'male' || norm === 'm') return '♂';
+  if (norm === 'female' || norm === 'f') return '♀';
+  return '';
+}
+
+function genderTitle(g) {
+  const norm = String(g || '').trim().toLowerCase();
+  if (norm === 'male' || norm === 'm') return 'Male';
+  if (norm === 'female' || norm === 'f') return 'Female';
+  return 'Gender unspecified';
+}
 const highlightId = ref(null);
 const selectedPersonId = ref(null);
 const heatmapData = ref([]);
+const rawGrids    = ref([]);
 const clusters    = ref([]);
 
 // Map scope: 'all' shows every user/shelter/disaster zone; 'disaster' scopes
@@ -39,6 +258,7 @@ const mapScope = ref('all');
 
 // ── Sidebar nav active section ────────────────────────────────────
 const activeSection = ref('rescue-queue');
+const triageSort    = ref('latest'); // 'latest' | 'priority'
 
 // ── Status filters ────────────────────────────────────────────────
 const statusFilters = ref({
@@ -47,7 +267,9 @@ const statusFilters = ref({
   awaiting_response:   true,
   potentially_missing: true,
   missing:             true,
-  safe:                false,
+  verified_missing:    true,
+  rescued:             true,
+  safe:                true,
 });
 
 // ── Map layer visibility ──────────────────────────────────────────
@@ -57,10 +279,15 @@ const mapLayers = ref({
   awaiting_response:   true,
   potentially_missing: true,
   missing:             true,
-  safe:                false,
+  verified_missing:    true,
+  rescued:             true,
+  safe:                true,
   shelters:            true,
   hospitals:           true,
   heatmap:             true,
+  gridOverlay:         false,
+  officialShelters:    false,
+  csdiBuildings:       false,
 });
 
 // ── Alert log (ring buffer, last 20) ─────────────────────────────
@@ -128,135 +355,60 @@ async function standDown(id) {
 }
 
 // ── Real-time ─────────────────────────────────────────────────────
-const { onDisasterAlert, onMissingAlert, onIncidentUpdate, onIncidentResolved } = useSocket();
-let offAlert = null, offMissing = null, offIncUpdate = null, offIncResolved = null;
+const {
+  registerGov,
+  onDisasterAlert,
+  onDisasterDeactivated,
+  onStatsUpdate,
+  onMissingAlert,
+  onIncidentUpdate,
+  onIncidentResolved,
+} = useSocket();
+let stopGovReg = null;
+let offAlert = null, offDeactivated = null, offStats = null, offMissing = null, offIncUpdate = null, offIncResolved = null;
+
+function bindGovRoom(tok) {
+  if (stopGovReg) { stopGovReg(); stopGovReg = null; }
+  if (tok) {
+    // Registers GOV_ROOM immediately and re-registers automatically on Socket.IO reconnect.
+    stopGovReg = registerGov(tok);
+  }
+}
 
 const triageScrollEl = ref(null);
 let debounceTimer = null;
 let refreshTimer  = null;
 
+function scheduleFetch() {
+  if (debounceTimer) clearTimeout(debounceTimer);
+  debounceTimer = setTimeout(() => { if (token.value) fetchAll(); }, 1500);
+}
+
 // ── Computed ──────────────────────────────────────────────────────
+const scopedResults = computed(() => {
+  if (mapScope.value === 'all') return allResultsGlobal.value;
+  const d = activeDisaster.value;
+  if (!d) return allResults.value;
+  const byDisaster = allResultsGlobal.value.filter((r) => r.disaster_id === d.id);
+  return byDisaster.length > 0 ? byDisaster : allResults.value;
+});
+
 const filteredResults = computed(() =>
-  allResults.value.filter((r) => statusFilters.value[r.status] ?? true)
+  scopedResults.value.filter((r) => statusFilters.value[r.status] ?? true)
+);
+
+const latestSortedResults = computed(() =>
+  [...filteredResults.value].sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0))
 );
 
 const p1 = computed(() => filteredResults.value.filter((r) => r.priority === 0));
 const p2 = computed(() => filteredResults.value.filter((r) => r.priority === 1));
 const p3 = computed(() => filteredResults.value.filter((r) => r.priority >= 2));
 
-const cmdStats = computed(() => {
-  const all = allResults.value;
-  let need_help = 0, awaiting = 0, pot_missing = 0, missing_only = 0, injured = 0, safe = 0;
-  for (const r of all) {
-    switch (r.status) {
-      case 'need_help':           need_help++; break;
-      case 'awaiting_response':   awaiting++; break;
-      case 'potentially_missing': pot_missing++; break;
-      case 'missing':             missing_only++; break;
-      case 'injured':             injured++; break;
-      case 'safe':                safe++; break;
-    }
-  }
-  return {
-    active_disasters: disasters.value.length,
-    total:            all.length,
-    checked_in:       safe + injured + need_help,
-    need_help,
-    awaiting,
-    missing:          pot_missing + missing_only,
-    pot_missing,
-    missing_only,
-    injured,
-    safe,
-  };
-});
-
-// Real status distribution for the analytics dock (no fabricated telemetry).
-const distribution = computed(() => [
-  { key: 'need_help',           n: cmdStats.value.need_help },
-  { key: 'injured',             n: cmdStats.value.injured },
-  { key: 'awaiting_response',   n: cmdStats.value.awaiting },
-  { key: 'potentially_missing', n: cmdStats.value.pot_missing },
-  { key: 'missing',             n: cmdStats.value.missing_only },
-  { key: 'safe',                n: cmdStats.value.safe },
-]);
-
-// Same shape as cmdStats/distribution but over allResultsGlobal (fixed wide
-// radius, ignores the currently selected disaster) — the "all data" totals.
-const cmdStatsGlobal = computed(() => {
-  const all = allResultsGlobal.value;
-  let need_help = 0, awaiting = 0, pot_missing = 0, missing_only = 0, injured = 0, safe = 0;
-  for (const r of all) {
-    switch (r.status) {
-      case 'need_help':           need_help++; break;
-      case 'awaiting_response':   awaiting++; break;
-      case 'potentially_missing': pot_missing++; break;
-      case 'missing':             missing_only++; break;
-      case 'injured':             injured++; break;
-      case 'safe':                safe++; break;
-    }
-  }
-  return { total: all.length, need_help, awaiting, pot_missing, missing_only, injured, safe };
-});
-
-const distributionGlobal = computed(() => [
-  { key: 'need_help',           n: cmdStatsGlobal.value.need_help },
-  { key: 'injured',             n: cmdStatsGlobal.value.injured },
-  { key: 'awaiting_response',   n: cmdStatsGlobal.value.awaiting },
-  { key: 'potentially_missing', n: cmdStatsGlobal.value.pot_missing },
-  { key: 'missing',             n: cmdStatsGlobal.value.missing_only },
-  { key: 'safe',                n: cmdStatsGlobal.value.safe },
-]);
-
-// ── Radar chart (pure SVG, no charting lib) ──────────────────────
-// 5 axes mapped to 0-100%. Two polygons: current disaster vs global baseline.
-const RADAR_AXES = ['EMERGENCY NEED', 'MEDICAL LOAD', 'MISSING RISK', 'AWAITING DISPATCH', 'UNACCOUNTED GAP'];
-const RC = 100, RR = 80; // viewBox center + max radius
-
-const radarPct = (s) => {
-  const t = s.total || 1;
-  const checked = s.checked_in ?? (s.safe + s.injured + s.need_help);
-  return [
-    s.need_help / t,
-    s.injured / t,
-    (s.pot_missing + s.missing_only) / t,
-    s.awaiting / t,
-    (t - checked) / t,
-  ].map((v) => Math.min(100, Math.round(v * 100)));
-};
-
-// vals: array of 5 percentages → "x,y x,y ..." for a <polygon>
-const radarPts = (vals) => vals.map((v, i) => {
-  const a = (-90 + i * 72) * Math.PI / 180;
-  const r = RR * (v / 100);
-  const x = RC + r * Math.cos(a);
-  const y = RC + r * Math.sin(a);
-  return `${x.toFixed(1)},${y.toFixed(1)}`;
-}).join(' ');
-
-const radarCurrent  = computed(() => radarPts(radarPct(cmdStats.value)));
-const radarBaseline = computed(() => radarPts(radarPct(cmdStatsGlobal.value)));
-const radarRings    = [20, 40, 60, 80, 100].map((p) => radarPts([p, p, p, p, p]));
-const radarAxes     = RADAR_AXES.map((label, i) => {
-  const a = (-90 + i * 72) * Math.PI / 180;
-  return {
-    label,
-    x2: (RC + RR * Math.cos(a)).toFixed(1),
-    y2: (RC + RR * Math.sin(a)).toFixed(1),
-    lx: (RC + (RR + 14) * Math.cos(a)).toFixed(1),
-    ly: (RC + (RR + 14) * Math.sin(a)).toFixed(1),
-  };
-});
-
-const isMaximized = ref(false);
-
-// Accounted-for ring: people who have checked in vs total reports (real).
-const accountedPct = computed(() => {
-  const s = cmdStats.value;
-  return s.total ? Math.round((s.checked_in / s.total) * 100) : 0;
-});
-
 const selectedDisasterId = ref(null);
+watch(selectedDisasterId, () => {
+  clearGovOverlay();
+});
 const activeDisaster = computed(() => {
   if (selectedDisasterId.value) return disasters.value.find((d) => d.id === selectedDisasterId.value) || null;
   return disasters.value[0] || null;
@@ -266,7 +418,16 @@ const activeDisaster = computed(() => {
 // only the one currently selected on the DISASTERS tab.
 const mapDisasterZones = computed(() => {
   const list = mapScope.value === 'all' ? disasters.value : (activeDisaster.value ? [activeDisaster.value] : []);
-  return list.map((d) => ({ lat: d.lat, lng: d.lng, radius_km: d.radius_km, type: d.type, id: d.id }));
+  return list.map((d) => ({
+    lat: d.lat,
+    lng: d.lng,
+    radius_km: d.radius_km,
+    type: d.type,
+    id: d.id,
+    description: d.description,
+    affected_zone: d.affected_zone,
+    zone_color: d.zone_color,
+  }));
 });
 
 // Great-circle distance (km) — used to scope facilities to a disaster zone.
@@ -303,35 +464,108 @@ const mapShelters = computed(() => {
 
 const selectedPerson = computed(() =>
   selectedPersonId.value
-    ? allResults.value.find((r) => r.id === selectedPersonId.value) || null
+    ? allResultsGlobal.value.find((r) => r.id === selectedPersonId.value) ||
+      allResults.value.find((r) => r.id === selectedPersonId.value) || null
     : null
 );
 
+// Track seen reports so live refreshes stream newly arrived / updated reports
+// into EOC REALTIME TRANSMISSION LOGS instead of sitting on STANDBY.
+let hasLoadedReportsOnce = false;
+const seenReportVersions = new Map();
+
+function recordIncomingReports(nextList) {
+  if (!hasLoadedReportsOnce) {
+    for (const r of nextList) {
+      seenReportVersions.set(r.id, `${r.status}:${r.updated_at || 0}`);
+    }
+    hasLoadedReportsOnce = true;
+    return;
+  }
+  const changed = [];
+  for (const r of nextList) {
+    const ver = `${r.status}:${r.updated_at || 0}`;
+    if (seenReportVersions.get(r.id) !== ver) {
+      changed.push(r);
+    }
+  }
+  seenReportVersions.clear();
+  for (const r of nextList) {
+    seenReportVersions.set(r.id, `${r.status}:${r.updated_at || 0}`);
+  }
+  if (changed.length === 0) return;
+  if (changed.length > 10) {
+    addAlert(`SYNC: ${changed.length} report(s) updated across active zones`, 'info');
+    return;
+  }
+  changed
+    .sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0))
+    .slice(0, 5)
+    .forEach((r) => {
+      const level = ['need_help', 'injured'].includes(r.status) ? 'critical' : r.status === 'safe' || r.status === 'rescued' ? 'info' : 'warn';
+      const fl = r.floor ? ` (${r.floor})` : '';
+      const src = r.reported_by === 'family' ? 'proxy' : (r.source || 'app');
+      addAlert(`REPORT: ${r.name}${fl} → ${(r.status || '').toUpperCase()} [${src}]`, level);
+    });
+}
+
 // ── Actions ───────────────────────────────────────────────────────
+async function loadShelters() {
+  try {
+    const lat = center.value.lat, lng = center.value.lng, r = radius.value;
+    const shelterGlobalRes = await getShelters({ lat, lng, radius: 500 });
+    const list = shelterGlobalRes.shelters || [];
+    sheltersGlobal.value = list;
+    shelters.value = list.filter((s) => kmBetween(lat, lng, s.lat, s.lng) <= r * 2);
+  } catch { /* non-fatal */ }
+}
+
+async function loadSituational(disasterId) {
+  if (!token.value || !disasterId) {
+    situationalSummary.value = null;
+    return;
+  }
+  try {
+    const res = await getDisasterSituational(disasterId, token.value);
+    situationalSummary.value = res?.data || null;
+  } catch { /* non-fatal */ }
+}
+
 async function fetchAll() {
   if (!token.value) return;
   loading.value = true;
   try {
     const lat = center.value.lat, lng = center.value.lng, r = radius.value;
-    const [rescueRes, globalRes, disasterRes, shelterRes, shelterGlobalRes, heatRes] = await Promise.all([
-      getRescueView(lat, lng, r, token.value),
-      getRescueView(center.value.lat, center.value.lng, 1000, token.value),
+    // Consolidated P1-3: single wide getRescueView fetch + client-side radius filter;
+    // shelters are loaded once on mount/disaster change via loadShelters().
+    const [globalRes, disasterRes, heatRes] = await Promise.all([
+      getRescueView(lat, lng, 1000, token.value),
       getDisasters(),
-      getShelters({ lat, lng, radius: r * 2 }),
-      getShelters({ lat: center.value.lat, lng: center.value.lng, radius: 500 }),
-      getHeatmap().catch(() => ({ heatmap: { points: [], clusters: [] } }))
+      getHeatmap().catch(() => ({ heatmap: { points: [], clusters: [] } })),
     ]);
-    allResults.value       = rescueRes.results   || [];
-    allResultsGlobal.value = globalRes.results   || [];
-    disasters.value  = disasterRes.disasters || [];
-    shelters.value   = shelterRes.shelters  || [];
-    sheltersGlobal.value = shelterGlobalRes.shelters || [];
+    const globalList = globalRes.results || [];
+    allResultsGlobal.value = globalList;
+    allResults.value = globalList.filter((item) => {
+      if (typeof item.distance_km === 'number') return item.distance_km <= r;
+      if (typeof item.lat === 'number' && typeof item.lng === 'number') {
+        return kmBetween(lat, lng, item.lat, item.lng) <= r;
+      }
+      return true;
+    });
+    recordIncomingReports(allResultsGlobal.value);
+    disasters.value = disasterRes.disasters || [];
     const rawHeatmap = heatRes.heatmap || [];
     if (Array.isArray(rawHeatmap)) {
-      heatmapData.value = rawHeatmap.map(g => ({ lat: g.center_lat, lng: g.center_lng, weight: g.danger_score }));
+      rawGrids.value = rawHeatmap;
+      heatmapData.value = rawHeatmap.map(g => ({ lat: g.weighted_lat ?? g.center_lat, lng: g.weighted_lng ?? g.center_lng, weight: g.danger_score }));
       clusters.value = rawHeatmap.map(g => ({
         id: g.grid_id,
         name: 'Grid ' + g.grid_id.replace('grid_', ''),
+        lat: g.center_lat,
+        lng: g.center_lng,
+        status: g.status || 'ACTIVE',
+        counts: g.counts || null,
+        floorSummary: Array.isArray(g.floor_summary) ? g.floor_summary : [],
         severity: g.danger_score > 50 ? 'CRITICAL' : g.danger_score > 20 ? 'HIGH' : 'MEDIUM',
         reportCount: Math.round(g.danger_score),
         updatedAt: Date.now()
@@ -340,12 +574,17 @@ async function fetchAll() {
       heatmapData.value = rawHeatmap.points || [];
       clusters.value = rawHeatmap.clusters || [];
     }
-    
-    loadIncidents();
+
+    const activeId = activeDisaster.value?.id || null;
+    await Promise.all([
+      loadIncidents(),
+      loadSituational(activeId),
+    ]);
   } catch (err) {
     if (err.status === 401) {
       sessionStorage.removeItem(GOV_TOKEN_KEY);
       token.value = '';
+      bindGovRoom('');
       needsAuth.value = true;
     }
   } finally {
@@ -360,9 +599,11 @@ async function submitToken() {
     await getRescueView(center.value.lat, center.value.lng, radius.value, passwordInput.value);
     token.value = passwordInput.value;
     sessionStorage.setItem(GOV_TOKEN_KEY, token.value);
+    if (operatorCallsign.value) setRescuerCallsign(operatorCallsign.value);
+    bindGovRoom(token.value);
     needsAuth.value     = false;
     passwordInput.value = '';
-    await fetchAll();
+    await Promise.all([fetchAll(), loadShelters()]);
     addAlert('Dashboard authenticated. Live data feed active.', 'info');
   } catch (err) {
     authError.value = err.status === 401
@@ -389,7 +630,7 @@ function onMarkerClick(reportId) {
 }
 
 function onClusterSelect(cluster) {
-  if (leafletMapRef.value && cluster.lat && cluster.lng) {
+  if (leafletMapRef.value && cluster.lat != null && cluster.lng != null) {
     leafletMapRef.value.flyTo(cluster.lat, cluster.lng);
   }
 }
@@ -400,34 +641,59 @@ function onMapMove({ lat, lng }) {
   center.value = { lat, lng };
 }
 
-function locateShelter(s) {
-  leafletMapRef.value?.flyTo(s.lat, s.lng);
-}
-
 function selectDisaster(d) {
   selectedDisasterId.value = d.id;
   center.value = { lat: d.lat, lng: d.lng };
   radius.value = d.radius_km;
+  if (Array.isArray(d.affected_zone) && d.affected_zone.length >= 3) {
+    leafletMapRef.value?.fitBounds(d.affected_zone, 0.15);
+  } else if (typeof d.lat === 'number' && typeof d.lng === 'number') {
+    leafletMapRef.value?.flyTo(d.lat, d.lng, 14, true);
+  }
   fetchAll();
+  loadShelters();
 }
 
 function logout() {
   sessionStorage.removeItem(GOV_TOKEN_KEY);
   token.value = '';
+  bindGovRoom('');
   needsAuth.value = true;
 }
 
+watch(needsAuth, (auth) => {
+  if (!auth) nextTick(() => leafletMapRef.value?.invalidateSize());
+});
+watch(activeSection, () => {
+  nextTick(() => leafletMapRef.value?.invalidateSize());
+});
+
 onMounted(() => {
-  if (token.value) fetchAll();
-  refreshTimer = setInterval(() => { if (token.value) fetchAll(); }, 15000);
+  if (token.value) {
+    bindGovRoom(token.value);
+    fetchAll();
+    loadShelters();
+  }
+  // Socket.IO event-driven refresh is primary; 60s fallback poll preserves Cosmos RU budget (P1-3).
+  refreshTimer = setInterval(() => { if (token.value) fetchAll(); }, 60000);
 
   offAlert  = onDisasterAlert((d) => {
-    if (!disasters.value.find((x) => x.id === d.id)) disasters.value = [d, ...disasters.value];
+    const idx = disasters.value.findIndex((x) => x.id === d.id);
+    if (idx === -1) disasters.value = [d, ...disasters.value];
+    else disasters.value = disasters.value.map((x) => (x.id === d.id ? d : x));
     addAlert(`ALERT: ${d.type.toUpperCase()} detected — ${d.description || d.radius_km + 'km radius'}`, 'critical');
+    scheduleFetch();
+  });
+  offDeactivated = onDisasterDeactivated(() => {
+    addAlert('Disaster zone deactivated — refreshing dashboard', 'info');
+    if (token.value) scheduleFetch();
+  });
+  offStats = onStatsUpdate(() => {
+    if (token.value) scheduleFetch();
   });
   offMissing = onMissingAlert((payload) => {
     addAlert(`${payload.ids.length} report(s) escalated to Potentially Missing`, 'warn');
-    fetchAll();
+    scheduleFetch();
   });
   offIncUpdate   = onIncidentUpdate(() => { loadIncidents(); });
   offIncResolved = onIncidentResolved(() => { loadIncidents(); });
@@ -436,7 +702,10 @@ onMounted(() => {
 onUnmounted(() => {
   if (debounceTimer) clearTimeout(debounceTimer);
   if (refreshTimer)  clearInterval(refreshTimer);
+  if (stopGovReg)    stopGovReg();
   offAlert?.();
+  offDeactivated?.();
+  offStats?.();
   offMissing?.();
   offIncUpdate?.();
   offIncResolved?.();
@@ -444,7 +713,6 @@ onUnmounted(() => {
 
 // ── Display helpers ───────────────────────────────────────────────
 const STATUS_LABEL = STATUS_SHORT;
-const statusColorMap = STATUS_COLOR_VIVID;
 
 function relativeTime(ts) {
   const m = Math.round((Date.now() - ts) / 60000);
@@ -468,6 +736,8 @@ function relativeTime(ts) {
       <form @submit.prevent="submitToken" class="login-form">
         <label class="field-label">Access token</label>
         <input v-model="passwordInput" class="login-input" type="password" placeholder="GOV-SECRET-KEY..." autocomplete="off" autofocus required />
+        <label class="field-label">Operator Callsign (optional, for clearance audit)</label>
+        <input v-model="operatorCallsign" class="login-input" type="text" placeholder="EOC-OP-01" autocomplete="off" />
         <div v-if="authError" class="login-error">{{ authError }}</div>
         <button class="login-btn" type="submit" :disabled="authBusy">
           {{ authBusy ? 'Verifying…' : 'Sign in' }}
@@ -477,12 +747,12 @@ function relativeTime(ts) {
     </div>
   </div>
 
-  <div v-else class="dashboard-root-dark">
+  <div v-else class="dashboard-root-dark eoc-light">
 
-      <div class="dashboard-grid-workspace">
+      <div class="dashboard-grid-workspace" :style="workspaceGridStyle">
 
         <!-- ── LEFT: Tactical routing ──────────────────────────────── -->
-        <div class="pane-column">
+        <div v-if="!leftCollapsed" class="pane-column">
           <div class="pane-header-strip">
             <span class="pane-title">TACTICAL ROUTING CONTROL</span>
             <div class="pane-badge-status" :class="{ scanning: loading }">{{ loading ? 'FETCHING' : 'READY' }}</div>
@@ -493,6 +763,7 @@ function relativeTime(ts) {
             <button :class="{ active: activeSection === 'incidents' }" @click="activeSection = 'incidents'">DISASTERS</button>
             <button :class="{ active: activeSection === 'cfr' }" @click="activeSection = 'cfr'">DISPATCH</button>
             <button :class="{ active: activeSection === 'clusters' }" @click="activeSection = 'clusters'">CLUSTERS</button>
+            <button :class="{ active: activeSection === 'missing' }" @click="activeSection = 'missing'; loadMissingCases()">MISSING</button>
             <button :class="{ active: activeSection === 'tools' }" @click="activeSection = 'tools'">LAYERS</button>
           </div>
 
@@ -500,6 +771,23 @@ function relativeTime(ts) {
 
             <!-- TRIAGE -->
             <div v-if="activeSection === 'rescue-queue'" class="sub-wrapper">
+              <!-- TSP Passive Unresponsive Alert Banner (P0-3 / Q12) -->
+              <button
+                v-if="tspUnresponsiveCount > 0"
+                type="button"
+                class="tsp-alert-bar"
+                @click="openTspRoster"
+              >
+                <span>TSP PASSIVE UNRESPONSIVE: {{ tspUnresponsiveCount }} IN ZONE</span>
+                <span class="tsp-alert-cta">OPEN ROSTER →</span>
+              </button>
+
+              <!-- Sort order toggle: Latest incoming first vs Priority tier -->
+              <div class="triage-sort-row">
+                <button :class="{ active: triageSort === 'latest' }" @click="triageSort = 'latest'">LATEST FIRST</button>
+                <button :class="{ active: triageSort === 'priority' }" @click="triageSort = 'priority'">BY PRIORITY</button>
+              </div>
+
               <!-- Status filters (core EOC control) -->
               <div class="filter-chip-row">
                 <button
@@ -512,33 +800,88 @@ function relativeTime(ts) {
               </div>
 
               <div ref="triageScrollEl" class="cyber-queue-stack">
-                <div v-if="p1.length > 0" class="queue-category">
-                  <div class="category-divider text-red">CRITICAL PRIORITY P1 · {{ p1.length }}</div>
-                  <div v-for="(r, i) in p1" :id="`triage-${r.id}`" :key="r.id" class="cyber-queue-item" @click="onMarkerClick(r.id)">
-                    <TriageRow :report="r" :index="i" :highlight="highlightId === r.id" />
+                <template v-if="triageSort === 'latest'">
+                  <div v-if="latestSortedResults.length > 0" class="queue-category">
+                    <div class="category-divider text-blue">LATEST REPORTS (NEWEST FIRST) · {{ latestSortedResults.length }}</div>
+                    <div v-for="(r, i) in latestSortedResults" :id="`triage-${r.id}`" :key="r.id" class="cyber-queue-item" @click="onMarkerClick(r.id)">
+                      <TriageRow :report="r" :index="i" :highlight="highlightId === r.id" />
+                    </div>
                   </div>
-                </div>
-                <div v-if="p2.length > 0" class="queue-category">
-                  <div class="category-divider text-orange">MEDICAL ESCALATION P2 · {{ p2.length }}</div>
-                  <div v-for="(r, i) in p2" :id="`triage-${r.id}`" :key="r.id" class="cyber-queue-item" @click="onMarkerClick(r.id)">
-                    <TriageRow :report="r" :index="p1.length + i" :highlight="highlightId === r.id" />
+                </template>
+                <template v-else>
+                  <div v-if="p1.length > 0" class="queue-category">
+                    <div class="category-divider text-red">CRITICAL PRIORITY P1 · {{ p1.length }}</div>
+                    <div v-for="(r, i) in p1" :id="`triage-${r.id}`" :key="r.id" class="cyber-queue-item" @click="onMarkerClick(r.id)">
+                      <TriageRow :report="r" :index="i" :highlight="highlightId === r.id" />
+                    </div>
                   </div>
-                </div>
-                <div v-if="p3.length > 0" class="queue-category">
-                  <div class="category-divider text-yellow">MONITOR / WELFARE P3 · {{ p3.length }}</div>
-                  <div v-for="(r, i) in p3" :id="`triage-${r.id}`" :key="r.id" class="cyber-queue-item" @click="onMarkerClick(r.id)">
-                    <TriageRow :report="r" :index="p1.length + p2.length + i" :highlight="highlightId === r.id" />
+                  <div v-if="p2.length > 0" class="queue-category">
+                    <div class="category-divider text-orange">MEDICAL ESCALATION P2 · {{ p2.length }}</div>
+                    <div v-for="(r, i) in p2" :id="`triage-${r.id}`" :key="r.id" class="cyber-queue-item" @click="onMarkerClick(r.id)">
+                      <TriageRow :report="r" :index="p1.length + i" :highlight="highlightId === r.id" />
+                    </div>
                   </div>
-                </div>
+                  <div v-if="p3.length > 0" class="queue-category">
+                    <div class="category-divider text-yellow">MONITOR / WELFARE P3 · {{ p3.length }}</div>
+                    <div v-for="(r, i) in p3" :id="`triage-${r.id}`" :key="r.id" class="cyber-queue-item" @click="onMarkerClick(r.id)">
+                      <TriageRow :report="r" :index="p1.length + p2.length + i" :highlight="highlightId === r.id" />
+                    </div>
+                  </div>
+                </template>
                 <div v-if="filteredResults.length === 0" class="cyber-empty-notice">No records match current parameters.</div>
               </div>
             </div>
 
             <!-- DISASTERS -->
-            <div v-if="activeSection === 'incidents'" class="sub-wrapper">
+            <div v-if="activeSection === 'incidents'" class="sub-wrapper cyber-form-layout">
+              <div class="form-title">MANUAL DISASTER TRIGGER</div>
+              <div class="field-wrap">
+                <label>Hazard Type</label>
+                <select v-model="disasterForm.type" class="cyber-select">
+                  <option v-for="dt in DISASTER_TYPES" :key="dt.v" :value="dt.v">{{ dt.label }}</option>
+                </select>
+              </div>
+              <div class="field-wrap">
+                <label>Title / Description</label>
+                <input v-model="disasterForm.description" class="cyber-field" placeholder="e.g. Central High-Rise Fire" />
+              </div>
+              <div class="field-row-split">
+                <div class="field-wrap">
+                  <label>Severity (1–5)</label>
+                  <input v-model.number="disasterForm.severity" type="number" min="1" max="5" class="cyber-field" />
+                </div>
+                <div class="field-wrap">
+                  <label>Radius (km)</label>
+                  <input v-model.number="disasterForm.radius_km" type="number" min="0.5" max="200" step="0.5" class="cyber-field" />
+                </div>
+              </div>
+              <div class="field-row-split">
+                <div class="field-wrap">
+                  <label>Lat</label>
+                  <input v-model="disasterForm.lat" class="cyber-field" />
+                </div>
+                <div class="field-wrap">
+                  <label>Lng</label>
+                  <input v-model="disasterForm.lng" class="cyber-field" />
+                </div>
+              </div>
+              <button type="button" class="cyber-btn-dim" @click="snapDisasterCenter">SNAP MAP CENTER</button>
+              <button type="button" class="cyber-btn-bright" :disabled="disasterBusy" @click="submitManualDisaster">
+                {{ disasterBusy ? 'TRIGGERING…' : 'TRIGGER DISASTER MODE' }}
+              </button>
+              <div v-if="disasterMsg" class="form-feedback-banner" :class="disasterMsg.level">{{ disasterMsg.text }}</div>
+
+              <div class="form-title" style="margin-top:14px;">ACTIVE DISASTERS · {{ disasters.length }}</div>
               <div v-for="d in disasters" :key="d.id" class="cyber-list-row" :class="{ active: activeDisaster?.id === d.id }" @click="selectDisaster(d)">
-                <div class="row-flex-meta"><strong>{{ d.type }}</strong><span>{{ d.radius_km }} KM</span></div>
+                <div class="row-flex-meta">
+                  <strong>{{ d.type }}</strong>
+                  <span>{{ d.radius_km }} KM</span>
+                </div>
                 <div class="row-flex-desc">{{ d.description }}</div>
+                <div class="row-flex-meta" style="margin-top:6px;">
+                  <span style="font-size:10px;opacity:0.7;">SEV {{ d.severity ?? '—' }}</span>
+                  <button type="button" class="disaster-deact-btn" @click.stop="handleDeactivateDisaster(d)">DEACTIVATE</button>
+                </div>
               </div>
               <div v-if="disasters.length === 0" class="cyber-empty-notice">No active disasters.</div>
             </div>
@@ -586,27 +929,100 @@ function relativeTime(ts) {
 
             <!-- CLUSTERS (Heatmap) -->
             <div v-if="activeSection === 'clusters'" class="sub-wrapper" style="padding: 0;">
-              <DangerZoneSidebar :clusters="clusters" @select="onClusterSelect" />
+              <DangerZoneSidebar
+                :clusters="clusters"
+                :token="token"
+                :summary-data="situationalSummary"
+                :initial-tab="sidebarInitialTab"
+                @select="onClusterSelect"
+                @cleared="fetchAll"
+              />
             </div>
 
             <!-- LAYERS / TOOLS -->
+            <!-- MISSING PERSON CASES (P1-3) -->
+            <div v-if="activeSection === 'missing'" class="sub-wrapper cyber-form-layout">
+              <div class="form-title">OPEN MISSING-PERSON CASE</div>
+              <div class="field-wrap">
+                <label>Full Name</label>
+                <input v-model="missingForm.name" class="cyber-field" placeholder="e.g. Chan Tai Man" />
+              </div>
+              <div class="field-wrap">
+                <label>Notes / Last Seen</label>
+                <input v-model="missingForm.notes" class="cyber-field" placeholder="e.g. Last seen 12/F Central" />
+              </div>
+              <button type="button" class="cyber-btn-bright" :disabled="missingBusy" @click="openMissingCase">
+                {{ missingBusy ? 'OPENING…' : 'OPEN CASE' }}
+              </button>
+              <div v-if="missingMsg" class="form-feedback-banner" :class="missingMsg.level">{{ missingMsg.text }}</div>
+
+              <div class="form-title" style="margin-top:14px;">OPEN CASES · {{ missingCases.length }}</div>
+              <div v-for="c in missingCases" :key="c.id" class="cyber-list-row" style="cursor:default;">
+                <div class="row-flex-meta">
+                  <strong>{{ c.name }}</strong>
+                  <span style="font-size:10px;text-transform:uppercase;">{{ c.case_status }}</span>
+                </div>
+                <div v-if="c.notes" class="row-flex-desc">{{ c.notes }}</div>
+                <div class="row-flex-meta" style="margin-top:6px;gap:6px;">
+                  <button v-if="c.case_status === 'active'" type="button" class="cyber-btn-dim" style="padding:2px 6px;" @click="markCaseInvestigating(c)">INVESTIGATING</button>
+                  <button type="button" class="disaster-deact-btn" @click="handleCloseMissingCase(c)">CLOSE</button>
+                </div>
+              </div>
+              <div v-if="missingCases.length === 0" class="cyber-empty-notice">No open missing-person cases.</div>
+            </div>
+
+            <!-- LAYERS -->
             <div v-if="activeSection === 'tools'" class="sub-wrapper">
               <div class="form-title">TOPOLOGICAL FILTERS</div>
               <div class="topology-grid">
                 <label v-for="(on, key) in mapLayers" :key="key" class="topology-checkbox-item">
                   <input type="checkbox" v-model="mapLayers[key]" />
-                  <span>{{ STATUS_LABEL[key] || (key === 'shelters' ? 'Shelters' : 'Hospitals') }}</span>
+                  <span>{{ STATUS_LABEL[key] || (key === 'heatmap' ? 'Danger Heatmap (PL KDE)' : key === 'gridOverlay' ? '250m Grid Overlay' : key === 'officialShelters' ? 'DATA.GOV.HK Official Shelters (HAD)' : key === 'csdiBuildings' ? 'CSDI Building Footprints & Height' : key === 'shelters' ? 'Shelters' : 'Hospitals') }}</span>
                 </label>
               </div>
             </div>
           </div>
         </div>
 
-        <!-- ── CENTER: Map + real analytics ────────────────────────── -->
+        <!-- ── CENTER: Map + collapsible Timeline / Forecast dock ─── -->
         <div class="pane-column center-workspace-pane">
           <div class="pane-header-strip">
-            <span class="pane-title">CENTRAL GEOSPATIAL INTELLIGENCE MAP</span>
-            <span class="pane-coordinates">{{ center.lat.toFixed(4) }}°N // {{ center.lng.toFixed(4) }}°E</span>
+            <div class="pane-header-controls">
+              <button
+                type="button"
+                class="pane-toggle-btn"
+                :title="leftCollapsed ? 'Show left panel' : 'Close left panel'"
+                @click="leftCollapsed = !leftCollapsed"
+              >
+                <PanelLeftOpen v-if="leftCollapsed" class="h-3.5 w-3.5" />
+                <PanelLeftClose v-else class="h-3.5 w-3.5" />
+                <span>LEFT</span>
+              </button>
+              <span class="pane-title">OPERATIONAL MAP</span>
+            </div>
+            <div class="pane-header-controls">
+              <span class="pane-coordinates">{{ center.lat.toFixed(4) }}°N · {{ center.lng.toFixed(4) }}°E</span>
+              <button
+                type="button"
+                class="pane-toggle-btn"
+                :title="dockCollapsed ? 'Show bottom panel' : 'Close bottom panel'"
+                @click="dockCollapsed = !dockCollapsed"
+              >
+                <PanelBottomOpen v-if="dockCollapsed" class="h-3.5 w-3.5" />
+                <PanelBottomClose v-else class="h-3.5 w-3.5" />
+                <span>BOTTOM</span>
+              </button>
+              <button
+                type="button"
+                class="pane-toggle-btn"
+                :title="rightCollapsed ? 'Show right panel' : 'Close right panel'"
+                @click="rightCollapsed = !rightCollapsed"
+              >
+                <span>RIGHT</span>
+                <PanelRightOpen v-if="rightCollapsed" class="h-3.5 w-3.5" />
+                <PanelRightClose v-else class="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
 
           <div class="gis-map-viewport">
@@ -614,242 +1030,239 @@ function relativeTime(ts) {
               <button :class="{ active: mapScope === 'all' }" @click="mapScope = 'all'">ALL</button>
               <button :class="{ active: mapScope === 'disaster' }" @click="mapScope = 'disaster'">BY DISASTER</button>
             </div>
-            <LeafletMap ref="leafletMapRef" :reports="mapReports" :disasters="mapDisasterZones" :shelters="mapShelters" :heatmapData="heatmapData" :showHeatmap="mapLayers.heatmap" :layers="mapLayers" @markerClick="onMarkerClick" @move="onMapMove" />
+            <MapLibreMap ref="leafletMapRef" :reports="mapReports" :disasters="mapDisasterZones" :shelters="mapShelters" :heatmapData="heatmapData" :gridCells="rawGrids" :showHeatmap="mapLayers.heatmap" :showGridOverlay="mapLayers.gridOverlay" :showOfficialShelters="mapLayers.officialShelters" :showCsdiBuildings="mapLayers.csdiBuildings" :layers="mapLayers" @markerClick="onMarkerClick" @buildingClick="onBuildingClick" @move="onMapMove" />
           </div>
 
-          <div class="pane-analytics-dock">
-            <!-- LEFT 50%: status distribution bars -->
-            <div class="dock-half">
-              <div class="card-caption">STATUS DISTRIBUTION — BY DISASTER · {{ cmdStats.total }} RECORDS</div>
-              <div class="dist-bar">
-                <div
-                  v-for="seg in distribution"
-                  :key="seg.key"
-                  class="dist-seg"
-                  :style="{ flexGrow: seg.n || 0, background: statusColorMap[seg.key] }"
-                  :title="`${STATUS_LABEL[seg.key]}: ${seg.n}`"
-                ></div>
+          <!-- Bottom EOC Dock: Single-pane TIMELINE | FORECAST switcher + collapse -->
+          <div class="pane-analytics-dock" :class="{ collapsed: dockCollapsed }">
+            <div class="dock-tab-bar">
+              <div class="dock-tabs">
+                <button
+                  type="button"
+                  class="dock-tab-btn"
+                  :class="{ active: !dockCollapsed && dockTab === 'timeline' }"
+                  @click="dockTab = 'timeline'; dockCollapsed = false"
+                >
+                  TIMELINE
+                </button>
+                <button
+                  type="button"
+                  class="dock-tab-btn"
+                  :class="{ active: !dockCollapsed && dockTab === 'forecast' }"
+                  @click="dockTab = 'forecast'; dockCollapsed = false"
+                >
+                  FORECAST
+                </button>
               </div>
-              <div class="card-caption">STATUS DISTRIBUTION — ALL DATA · {{ cmdStatsGlobal.total }} RECORDS</div>
-              <div class="dist-bar">
-                <div
-                  v-for="seg in distributionGlobal"
-                  :key="seg.key"
-                  class="dist-seg"
-                  :style="{ flexGrow: seg.n || 0, background: statusColorMap[seg.key] }"
-                  :title="`${STATUS_LABEL[seg.key]}: ${seg.n}`"
-                ></div>
-              </div>
-              <div class="dist-legend">
-                <span v-for="seg in distributionGlobal" :key="seg.key" class="dist-legend-item">
-                  <i :style="{ background: statusColorMap[seg.key] }"></i>{{ STATUS_LABEL[seg.key] }} {{ seg.n }}
-                </span>
-              </div>
+              <button
+                type="button"
+                class="dock-collapse-btn"
+                :aria-label="dockCollapsed ? 'Expand dock' : 'Collapse dock'"
+                @click="dockCollapsed = !dockCollapsed"
+              >
+                <span>{{ dockCollapsed ? 'EXPAND' : 'HIDE' }}</span>
+                <ChevronUp v-if="dockCollapsed" class="h-3 w-3" />
+                <ChevronDown v-else class="h-3 w-3" />
+              </button>
             </div>
-
-            <!-- RIGHT 50%: radar chart -->
-            <div class="dock-half radar-half">
-              <div class="radar-header">
-                <span class="card-caption">RISK RADAR — CURRENT vs GLOBAL</span>
-                <button class="radar-max-btn" @click="isMaximized = true" title="Maximize">⛶ Maximize</button>
-              </div>
-              <svg class="radar-svg" viewBox="0 0 200 200" preserveAspectRatio="xMidYMid meet">
-                <polygon v-for="(ring, i) in radarRings" :key="i" :points="ring" class="radar-ring" />
-                <line v-for="ax in radarAxes" :key="ax.label" :x1="RC" :y1="RC" :x2="ax.x2" :y2="ax.y2" class="radar-spoke" />
-                <polygon :points="radarBaseline" class="radar-baseline" />
-                <polygon :points="radarCurrent" class="radar-current" />
-              </svg>
+            <div v-if="!dockCollapsed" class="dock-body">
+              <TimelineScrubberPanel v-if="dockTab === 'timeline'" :disaster-id="activeDisaster?.id || ''" :token="token" />
+              <ForecastPanel v-else :disaster-id="activeDisaster?.id || ''" :token="token" />
             </div>
           </div>
         </div>
 
-        <!-- ── RIGHT: Inspector + distribution ring + logs ─────────── -->
-        <div class="pane-column">
+        <!-- ── RIGHT: Target Inspector + Situation + Collapsible Event Log ── -->
+        <div v-if="!rightCollapsed" class="pane-column right-workspace-pane">
 
           <div v-if="selectedPerson" class="pane-sub-segment separation-border">
-            <div class="pane-header-strip highlight-alert-bg">
-              <span class="pane-title">TARGET TELEMETRY INSPECTOR</span>
-              <button class="dismiss-btn" @click="selectedPersonId = null">×</button>
+            <div class="pane-header-strip">
+              <span class="pane-title">PERSON DETAIL</span>
+              <button class="dismiss-btn" aria-label="Dismiss inspector" @click="selectedPersonId = null"><X class="h-3.5 w-3.5" /></button>
             </div>
             <div class="inspector-profile-card">
               <div class="profile-summary-row">
-                <StatusIcon :status="selectedPerson.status" :size="28" :vivid="true" />
+                <span class="gender-symbol-badge" :title="genderTitle(selectedPerson.gender)" :aria-label="genderTitle(selectedPerson.gender)">
+                  <template v-if="genderSymbol(selectedPerson.gender)">{{ genderSymbol(selectedPerson.gender) }}</template>
+                  <User v-else class="h-4 w-4" />
+                </span>
                 <div>
                   <div class="name-header-text">{{ selectedPerson.name }}</div>
-                  <StatusBadge :status="selectedPerson.status" :vivid="true" />
+                  <div class="detail-status-text" :class="detailStatusClass(selectedPerson.status)">
+                    {{ (STATUS_LABEL[selectedPerson.status] || (selectedPerson.status || '').replace(/_/g, ' ')).toUpperCase() }}
+                  </div>
                 </div>
               </div>
               <div class="profile-technical-sheet">
-                <div class="sheet-data-node"><span>LAT / LNG</span><strong>{{ selectedPerson.lat?.toFixed(4) }}, {{ selectedPerson.lng?.toFixed(4) }}</strong></div>
-                <div class="sheet-data-node"><span>SCAN RADIUS DISTANCE</span><strong>{{ selectedPerson.distance_km?.toFixed(2) }} KM</strong></div>
+                <div class="sheet-data-node"><span>COORDINATES</span><strong>{{ selectedPerson.lat?.toFixed(4) }}, {{ selectedPerson.lng?.toFixed(4) }}</strong></div>
+                <div class="sheet-data-node"><span>DISTANCE</span><strong>{{ selectedPerson.distance_km?.toFixed(2) }} KM</strong></div>
                 <div class="sheet-data-node"><span>UPDATED</span><strong>{{ relativeTime(selectedPerson.updated_at) }}</strong></div>
-                <div class="sheet-data-node"><span>COMMS PHONE LINE</span><strong>{{ selectedPerson.phone || 'DISCONNECTED' }}</strong></div>
+                <div class="sheet-data-node"><span>PHONE</span><strong>{{ selectedPerson.phone || '—' }}</strong></div>
                 <div v-if="selectedPerson.medical_notes" class="medical-directive-alert">
-                  <span class="directive-lbl">CRITICAL MEDICAL DIRECTIVES</span>
+                  <span class="directive-lbl">MEDICAL NOTES</span>
                   <p class="directive-body">{{ selectedPerson.medical_notes }}</p>
                 </div>
               </div>
             </div>
           </div>
 
-          <div class="pane-sub-segment separation-border default-pad">
-            <div class="pane-header-strip no-bg"><span class="pane-title">ALLOCATION METRIC DISTRIBUTION</span></div>
-            <div class="metric-proportion-row">
-              <div class="proportional-ring-wrap">
-                <svg width="56" height="56" viewBox="0 0 36 36">
-                  <path d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" fill="none" stroke="#1f2937" stroke-width="3.5" />
-                  <path :stroke-dasharray="`${accountedPct}, 100`" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" fill="none" stroke="#00e676" stroke-width="3.5" />
-                </svg>
-                <span class="percentage-label">{{ accountedPct }}%</span>
-              </div>
-              <div class="proportional-legend-list">
-                <div class="legend-bullet-item"><span class="bullet-dot clear-green"></span> REPLIED ({{ cmdStats.checked_in }})</div>
-                <div class="legend-bullet-item"><span class="bullet-dot clear-red"></span> UNACCOUNTED ({{ cmdStats.total - cmdStats.checked_in }})</div>
-              </div>
-            </div>
+          <div class="pane-sub-segment separation-border sit-dock">
+            <SituationalSummaryPanel :disaster-id="activeDisaster?.id || ''" :token="token" :summary-data="situationalSummary" />
           </div>
 
-          <!-- Nearby facilities — scoped to the disaster selected on the
-               DISASTERS tab (or all facilities if none selected). -->
-          <div class="pane-sub-segment separation-border">
-            <div class="pane-header-strip no-bg">
-              <span class="pane-title">
-                FACILITIES{{ activeDisaster ? ' — ' + activeDisaster.type.toUpperCase() : ' — ALL' }} · {{ shelters.length }}
-              </span>
-            </div>
-            <div class="facility-list">
-              <div v-for="s in shelters" :key="s.id" class="facility-row" @click="locateShelter(s)">
-                <span class="facility-name">{{ s.name }}</span>
-                <span class="facility-meta">{{ s.type }}<template v-if="s.capacity"> · {{ s.capacity }}</template></span>
-              </div>
-              <div v-if="shelters.length === 0" class="cyber-empty-notice">No facilities in radius.</div>
-            </div>
-          </div>
-
-          <div class="pane-sub-segment variable-growth-fill">
-            <div class="pane-header-strip"><span class="pane-title">EOC REALTIME TRANSMISSION LOGS</span></div>
-            <div class="live-stream-logger">
+          <div class="pane-sub-segment log-dock" :class="{ collapsed: logCollapsed }">
+            <button type="button" class="pane-header-strip log-header-btn" @click="logCollapsed = !logCollapsed">
+              <span class="pane-title">EVENT LOG ({{ alerts.length }})</span>
+              <ChevronUp v-if="logCollapsed" class="h-3 w-3 text-zinc-500" />
+              <ChevronDown v-else class="h-3 w-3 text-zinc-500" />
+            </button>
+            <div v-if="!logCollapsed" class="live-stream-logger">
               <div v-for="(a, i) in alerts" :key="i" class="stream-line-node" :class="a.level">
                 <span class="line-timestamp">[{{ a.ts }}]</span>
                 <span class="line-message-body">{{ a.msg }}</span>
               </div>
-              <div v-if="alerts.length === 0" class="stream-empty-prompt">STANDBY // AWAITING EOC INCOMING LOG PACKETS...</div>
+              <div v-if="alerts.length === 0" class="stream-empty-prompt">No events logged</div>
             </div>
           </div>
 
           <div class="pane-bottom-action-dock">
-            <button class="btn-system-abort" @click="logout">TERMINATE EOC CONSOLE SESSION</button>
+            <button class="btn-system-abort" @click="logout">END EOC SESSION</button>
           </div>
         </div>
 
       </div>
 
-      <!-- Radar maximize overlay -->
-      <div v-if="isMaximized" class="radar-overlay" @click.self="isMaximized = false">
-        <div class="radar-modal">
-          <div class="radar-header">
-            <span class="card-caption">RISK RADAR — CURRENT vs GLOBAL</span>
-            <button class="radar-max-btn" @click="isMaximized = false" title="Close">✕ Close</button>
-          </div>
-          <svg class="radar-svg radar-svg-lg" viewBox="0 0 200 200" preserveAspectRatio="xMidYMid meet">
-            <polygon v-for="(ring, i) in radarRings" :key="i" :points="ring" class="radar-ring" />
-            <line v-for="ax in radarAxes" :key="ax.label" :x1="RC" :y1="RC" :x2="ax.x2" :y2="ax.y2" class="radar-spoke" />
-            <text v-for="ax in radarAxes" :key="ax.label + '-l'" :x="ax.lx" :y="ax.ly" class="radar-label">{{ ax.label }}</text>
-            <polygon :points="radarBaseline" class="radar-baseline" />
-            <polygon :points="radarCurrent" class="radar-current" />
-          </svg>
-          <div class="radar-legend">
-            <span><i class="sw-current"></i> CURRENT DISASTER</span>
-            <span><i class="sw-baseline"></i> GLOBAL BASELINE</span>
-          </div>
-        </div>
-      </div>
+      <Building3DModal
+        :open="Boolean(activeBuildingModal)"
+        :building="activeBuildingModal?.building || null"
+        :active-grid="activeBuildingModal?.activeGrid || null"
+        :building-reports="activeBuildingModal?.reports || []"
+        :token="token"
+        @close="activeBuildingModal = null"
+        @cleared="fetchAll"
+        @select-person="onBuildingPersonSelect"
+      />
   </div>
 </template>
 
 <style scoped>
-/* ── Light EOC Theme Core Styles ── */
+/* ── Style C: Industrial Terminal Light EOC Theme ── */
 .dashboard-root-dark {
   display: flex;
   flex-direction: column;
-  height: 100%;
-  background-color: #f3f4f6;
-  color: #374151;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  height: 100vh;
+  width: 100vw;
+  background-color: #f4f5f6;
+  color: #0f172a;
+  font-family: 'Inter', 'PingFang HK', 'Noto Sans TC', -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
   overflow: hidden;
   box-sizing: border-box;
-  padding: 10px;
-  gap: 10px;
+  padding: 6px;
+  gap: 6px;
 }
 
-/* Auth — same design as the Admin console login (see AdminView.vue) */
+/* Auth — Style C Industrial Terminal Light Login Gate */
 .login-wrap { min-height:100vh; display:flex; align-items:center; justify-content:center;
-  background:linear-gradient(135deg,#0f2a48 0%,#1a5280 100%); }
-.login-card { width:380px; background:#fff; border-radius:8px; padding:40px 36px;
-  border-top:4px solid #1a3a5c; box-shadow:0 10px 40px rgba(0,0,0,.3); }
-.login-logo { text-align:center; margin-bottom:28px; }
-.crest      { display:inline-flex; align-items:center; justify-content:center; width:52px; height:52px;
-  background:#1a3a5c; color:#fff; font-size:28px; font-weight:700; border-radius:6px; margin-bottom:14px; }
-.login-logo h1 { font-size:21px; font-weight:800; color:#1a3a5c; margin:0; letter-spacing:.3px; }
-.login-sub  { font-size:13px; color:#8a9ab0; margin:4px 0 0; }
-.classification { margin-top:14px; font-size:10px; font-weight:700; letter-spacing:1px;
-  color:#c0392b; padding:5px 0; border-top:1px solid #eef0f3; border-bottom:1px solid #eef0f3; }
+  background:#f4f5f6; font-family:'Inter','PingFang HK','Noto Sans TC',-apple-system,system-ui,sans-serif; }
+.login-card { width:380px; background:#ffffff; border:1px solid #d1d5db; border-top:3px solid #0d0d0d; border-radius:2px; padding:34px 30px; }
+.login-logo { text-align:center; margin-bottom:24px; }
+.crest      { display:inline-flex; align-items:center; justify-content:center; width:46px; height:46px;
+  background:#0d0d0d; color:#ffffff; font-size:24px; font-weight:800; border-radius:2px; margin-bottom:12px; }
+.login-logo h1 { font-family:'IBM Plex Mono','SF Mono',ui-monospace,monospace; font-size:18px; font-weight:800; color:#0f172a; margin:0; letter-spacing:.04em; text-transform:uppercase; }
+.login-sub  { font-size:12px; color:#64748b; margin:4px 0 0; }
+.classification { margin-top:12px; font-family:'IBM Plex Mono','SF Mono',ui-monospace,monospace; font-size:10px; font-weight:700; letter-spacing:1px;
+  color:#dc2626; padding:5px 0; border-top:1px solid #e2e4e8; border-bottom:1px solid #e2e4e8; }
 .login-form    { display:flex; flex-direction:column; }
-.field-label   { font-size:12px; font-weight:700; color:#4a6280; margin-bottom:4px;
-  text-transform:uppercase; letter-spacing:.4px; }
-.login-input   { padding:10px 13px; border:1px solid #c5d3e0; border-radius:7px;
-  font-size:14px; color:#1a3a5c; background:#fff; width:100%;
-  box-sizing:border-box; transition:border-color .15s; }
-.login-input:focus { outline:none; border-color:#1a7abf; }
-.login-error { margin:10px 0 0; padding:8px 12px; background:#fde8e8;
-  border-radius:6px; font-size:13px; color:#c0392b; font-weight:600; }
-.login-btn   { margin-top:20px; padding:12px; background:#1a3a5c; color:#fff;
-  border:none; border-radius:8px; font-size:15px; font-weight:700;
-  cursor:pointer; transition:background .15s; }
-.login-btn:hover:not(:disabled) { background:#0f2a48; }
-.login-btn:disabled { opacity:.6; cursor:not-allowed; }
-.login-note  { text-align:center; font-size:12px; color:#8a9ab0; margin-top:20px; }
+.field-label   { font-family:'IBM Plex Mono','SF Mono',ui-monospace,monospace; font-size:10.5px; font-weight:700; color:#475569; margin-bottom:4px;
+  text-transform:uppercase; letter-spacing:.04em; }
+.login-input   { padding:8px 10px; border:1px solid #d1d5db; border-radius:2px;
+  font-family:'IBM Plex Mono','SF Mono',ui-monospace,monospace; font-size:12.5px; color:#0f172a; background:#ffffff; width:100%;
+  box-sizing:border-box; }
+.login-input:focus { outline:none; border-color:#0d0d0d; }
+.login-error { margin:10px 0 0; padding:7px 10px; background:#fef2f2; border-left:3px solid #dc2626;
+  border-radius:1px; font-size:12px; color:#b91c1c; font-weight:600; }
+.login-btn   { margin-top:16px; padding:10px; background:#0d0d0d; color:#ffffff;
+  border:none; border-radius:2px; font-family:'IBM Plex Mono','SF Mono',ui-monospace,monospace; font-size:12.5px; font-weight:800; text-transform:uppercase;
+  cursor:pointer; }
+.login-btn:hover:not(:disabled) { background:#262626; }
+.login-btn:disabled { opacity:.5; cursor:not-allowed; }
+.login-note  { text-align:center; font-family:'IBM Plex Mono','SF Mono',ui-monospace,monospace; font-size:10.5px; color:#64748b; margin-top:16px; }
 
-.text-red { color: #dc2626; }
-.text-orange { color: #ea580c; }
-.text-yellow { color: #d97706; }
+.text-red { color: #ef4444; }
+.text-orange { color: #ef4444; }
+.text-yellow { color: #52525b; }
+.text-blue { color: #111318; }
 
-/* ── Dashboard Grid Structure ── */
-.dashboard-grid-workspace { display: grid; grid-template-columns: 310px 1fr 320px; gap: 10px; flex: 1; min-height: 0; }
-.pane-column { background: #ffffff; border-radius: 4px; border: 1px solid #e5e7eb; display: flex; flex-direction: column; overflow: hidden; }
-.pane-header-strip { padding: 10px 12px; background: #f9fafb; border-bottom: 1px solid #e5e7eb; display: flex; justify-content: space-between; align-items: center; flex-shrink: 0; }
-.pane-title { font-size: 11px; font-weight: bold; color: #16335a; }
+/* ── Dashboard Grid Structure (Style C Industrial Terminal) ── */
+.dashboard-grid-workspace { display: grid; grid-template-columns: 308px minmax(480px, 1fr) 318px; gap: 6px; flex: 1; min-height: 0; overflow-x: auto; }
+.pane-column { background: #ffffff; border-radius: 1px; border: 1px solid #e2e4e8; display: flex; flex-direction: column; overflow: hidden; min-width: 0; }
+.pane-header-strip { padding: 6px 10px; background: #f8f9fa; border-bottom: 1px solid #e2e4e8; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-shrink: 0; }
+.pane-header-controls { display: inline-flex; align-items: center; gap: 8px; }
+.pane-toggle-btn { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 6px; font-family: 'IBM Plex Mono', 'SF Mono', ui-monospace, monospace; font-size: 9px; font-weight: 700; color: #52525b; background: #ffffff; border: 1px solid #d4d6dc; border-radius: 1px; cursor: pointer; }
+.pane-toggle-btn:hover { color: #111318; border-color: #111318; background: #f4f5f6; }
+.pane-title { font-family: 'IBM Plex Mono', 'SF Mono', ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10px; font-weight: 700; letter-spacing: 0.05em; color: #0f172a; }
 
-/* ── Navigation Strip ── */
-.pane-navigation-tabs { display: flex; background: #f9fafb; border-bottom: 1px solid #e5e7eb; flex-shrink: 0; }
-.pane-navigation-tabs button { flex: 1; padding: 8px 2px; font-size: 10px; font-weight: bold; background: transparent; border: none; border-bottom: 2px solid transparent; color: #6b7280; cursor: pointer; font-family: inherit; }
-.pane-navigation-tabs button.active { color: #1f4e87; border-bottom-color: #1f4e87; background: #ffffff; }
+/* ── Navigation Strip (Non-overlapping 5 monospace tabs) ── */
+.pane-navigation-tabs { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); background: #f8f9fa; border-bottom: 1px solid #e2e4e8; flex-shrink: 0; }
+.pane-navigation-tabs button { padding: 7px 2px; font-family: 'IBM Plex Mono', 'SF Mono', ui-monospace, monospace; font-size: 9.5px; font-weight: 700; letter-spacing: -0.01em; white-space: nowrap; background: transparent; border: none; border-bottom: 2px solid transparent; color: #64748b; cursor: pointer; }
+.pane-navigation-tabs button.active { color: #0f172a; border-bottom-color: #0d0d0d; background: #ffffff; }
 
-.pane-inner-scroller { flex: 1; overflow-y: auto; padding: 10px; }
-.sub-wrapper { display: flex; flex-direction: column; gap: 8px; }
+.pane-inner-scroller { flex: 1; overflow-y: auto; padding: 8px; }
+.sub-wrapper { display: flex; flex-direction: column; gap: 6px; }
 
-/* Status filter chips */
+/* Status filter chips (uniform 24px/28px control baseline) */
+.triage-sort-row { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+.triage-sort-row button { height: 28px; font-family: 'IBM Plex Mono', 'SF Mono', ui-monospace, monospace; font-size: 9.5px; font-weight: 700; padding: 0 6px; border-radius: 1px; background: #ffffff; border: 1px solid #d4d6dc; color: #52525b; cursor: pointer; }
+.triage-sort-row button.active { background: #111318; color: #ffffff; border-color: #111318; }
 .filter-chip-row { display: flex; flex-wrap: wrap; gap: 4px; }
-.filter-chip { font-size: 9px; font-weight: bold; padding: 3px 6px; border-radius: 3px; background: #fff; border: 1px solid #d1d5db; color: #9ca3af; cursor: pointer; font-family: inherit; }
-.filter-chip.on { background: #f3f4f6; color: #374151; border-color: #9ca3af; }
+.filter-chip { height: 24px; font-family: 'IBM Plex Mono', 'SF Mono', ui-monospace, monospace; font-size: 9px; font-weight: 600; padding: 0 6px; border-radius: 1px; background: #ffffff; border: 1px solid #e2e4e8; color: #71717a; cursor: pointer; }
+.filter-chip.on { background: #f4f5f6; color: #111318; border-color: #a1a1aa; font-weight: 700; }
 
-/* ── Triage Queue Stack ── */
-.cyber-queue-stack { display: flex; flex-direction: column; gap: 10px; }
-.queue-category { display: flex; flex-direction: column; gap: 4px; }
-.category-divider { font-size: 10px; font-weight: bold; padding-bottom: 3px; border-bottom: 1px dashed #d1d5db; margin-bottom: 2px; }
-.cyber-queue-item { background: #fff; border: 1px solid #e5e7eb; padding: 4px; border-radius: 2px; cursor: pointer; }
-.cyber-empty-notice { padding: 16px; text-align: center; color: #9ca3af; font-size: 11px; }
+/* ── Triage Queue Stack (Compact Hairline List Rows) ── */
+.cyber-queue-stack { display: flex; flex-direction: column; gap: 6px; }
+.queue-category { display: flex; flex-direction: column; gap: 0; }
+.category-divider { font-family: 'IBM Plex Mono', 'SF Mono', ui-monospace, monospace; font-size: 9.5px; font-weight: 700; padding: 4px 0 3px; border-bottom: 1px solid #e2e4e8; margin-bottom: 0; letter-spacing: 0.03em; }
+.cyber-queue-item { background: #ffffff; border: none; border-bottom: 1px solid #e2e4e8; padding: 4px 2px; border-radius: 0; cursor: pointer; }
+.cyber-queue-item:hover { background: #f8f9fa; }
+.cyber-empty-notice { padding: 14px; text-align: center; color: #64748b; font-family: 'IBM Plex Mono', 'SF Mono', ui-monospace, monospace; font-size: 10.5px; }
 
-/* ── Primary Map Content Core Layout ── */
-.center-workspace-pane { display: flex; flex-direction: column; }
-.gis-map-viewport { flex: 1; min-height: 0; position: relative; background: #e5e7eb; }
-.map-scope-toggle { position: absolute; top: 10px; right: 10px; z-index: 1000; display: flex; background: #fff; border-radius: 4px; overflow: hidden; box-shadow: 0 1px 4px rgba(0,0,0,.15); }
-.map-scope-toggle button { font-size: 10px; font-weight: bold; padding: 6px 10px; background: #fff; border: none; color: #6b7280; cursor: pointer; font-family: inherit; }
-.map-scope-toggle button.active { background: #1f4e87; color: #fff; }
-.pane-analytics-dock { height: 125px; border-top: 1px solid #e5e7eb; display: flex; background: #ffffff; flex-shrink: 0; }
-.dock-half { flex: 0 0 50%; max-width: 50%; padding: 10px; display: flex; flex-direction: column; gap: 6px; overflow: hidden; box-sizing: border-box; }
-.dock-half:first-child { border-right: 1px solid #e5e7eb; }
-.card-caption { font-size: 9px; font-weight: bold; color: #6b7280; }
+/* ── Primary Map Content Core Layout (2px Industrial Terminal Bezel) ── */
+.center-workspace-pane { display: flex; flex-direction: column; min-width: 0; }
+.gis-map-viewport { flex: 1; min-height: 240px; min-width: 0; width: 100%; position: relative; background: #0d0d0d; border: 2px solid #0d0d0d; box-sizing: border-box; }
+/* Dark low-contrast attribution corner pill on dark map */
+.gis-map-viewport :deep(.maplibregl-ctrl-attrib) {
+  background: rgba(13, 13, 13, 0.78) !important;
+  color: #a1a1aa !important;
+  border: 1px solid #2b2b2b !important;
+  border-radius: 1px !important;
+  font-family: 'IBM Plex Mono', 'SF Mono', ui-monospace, monospace !important;
+  font-size: 9px !important;
+  line-height: 1.3 !important;
+  padding: 2px 6px !important;
+  margin: 0 6px 6px 0 !important;
+}
+.gis-map-viewport :deep(.maplibregl-ctrl-attrib a) {
+  color: #d4d4d8 !important;
+  text-decoration: none !important;
+}
+.gis-map-viewport :deep(.maplibregl-ctrl-attrib-button) {
+  background-color: rgba(24, 24, 27, 0.9) !important;
+  filter: invert(0.85);
+}
+.map-scope-toggle { position: absolute; top: 10px; left: 10px; z-index: 1000; display: flex; background: #0d0d0d; border: 1px solid #2b2b2b; border-radius: 1px; overflow: hidden; }
+.map-scope-toggle button { height: 26px; font-family: 'IBM Plex Mono', 'SF Mono', ui-monospace, monospace; font-size: 9.5px; font-weight: 700; padding: 0 9px; background: #141414; border: none; color: #8f8f8f; cursor: pointer; }
+.map-scope-toggle button.active { background: #e5e5e5; color: #0d0d0d; }
+/* Single-pane collapsible TIMELINE | FORECAST dock */
+.pane-analytics-dock { border-top: 1px solid #e2e4e8; display: flex; flex-direction: column; background: #ffffff; flex-shrink: 0; }
+.dock-tab-bar { height: 28px; display: flex; align-items: center; justify-content: space-between; background: #f8f9fa; border-bottom: 1px solid #e2e4e8; padding: 0 8px 0 0; }
+.pane-analytics-dock.collapsed .dock-tab-bar { border-bottom: none; }
+.dock-tabs { display: flex; height: 100%; }
+.dock-tab-btn { height: 100%; padding: 0 12px; font-family: 'IBM Plex Mono', 'SF Mono', ui-monospace, monospace; font-size: 9.5px; font-weight: 700; letter-spacing: 0.05em; background: transparent; border: none; border-right: 1px solid #e2e4e8; border-bottom: 2px solid transparent; color: #71717a; cursor: pointer; }
+.dock-tab-btn.active { color: #111318; background: #ffffff; border-bottom-color: #111318; }
+.dock-collapse-btn { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 6px; font-family: 'IBM Plex Mono', 'SF Mono', ui-monospace, monospace; font-size: 9px; font-weight: 700; color: #52525b; background: transparent; border: 1px solid #d4d6dc; border-radius: 1px; cursor: pointer; }
+.dock-collapse-btn:hover { background: #ffffff; color: #111318; border-color: #111318; }
+.dock-body { max-height: 196px; overflow-y: auto; padding: 8px 10px; box-sizing: border-box; }
 
 /* ── Radar chart ── */
 .radar-half { gap: 2px; }
@@ -886,9 +1299,22 @@ function relativeTime(ts) {
 .variable-growth-fill { flex: 1; min-height: 0; }
 .separation-border { border-bottom: 1px solid #e5e7eb; }
 .default-pad { padding-bottom: 10px; }
-.inspector-profile-card { padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+.inspector-profile-card { padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
 .profile-summary-row { display: flex; gap: 8px; align-items: center; }
-.name-header-text { font-size: 13px; font-weight: bold; color: #111827; }
+.gender-symbol-badge {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 28px; height: 28px; flex-shrink: 0;
+  background: #f4f5f6; border: 1px solid #d4d6dc; border-radius: 1px;
+  color: #111318; font-size: 16px; font-weight: 700; line-height: 1;
+}
+.name-header-text { font-size: 13px; font-weight: 700; color: #111318; line-height: 1.2; }
+.detail-status-text {
+  font-family: 'IBM Plex Mono', 'SF Mono', ui-monospace, monospace;
+  font-size: 10px; font-weight: 800; letter-spacing: 0.04em;
+  background: transparent; border: none; padding: 0; margin-top: 2px;
+}
+.detail-status-text.st-crit { color: #ef4444; }
+.detail-status-text.st-mono { color: #3f3f46; }
 .profile-technical-sheet { display: flex; flex-direction: column; gap: 5px; }
 .sheet-data-node { display: flex; justify-content: space-between; font-size: 11px; gap: 8px; }
 .sheet-data-node span { color: #6b7280; }
@@ -951,4 +1377,144 @@ function relativeTime(ts) {
 .pane-coordinates { font-size: 9px; color: #9ca3af; }
 .dismiss-btn { background: transparent; border: none; color: #6b7280; font-size: 16px; cursor: pointer; line-height: 1; }
 .no-bg { background: transparent !important; }
+.dock-scroll { overflow-y: auto; max-height: 220px; padding: 8px; }
+.right-workspace-pane { display: flex; flex-direction: column; min-height: 0; }
+.sit-dock { flex: 1; min-height: 0; overflow-y: auto; padding: 8px; background: #ffffff; }
+.log-dock { flex-shrink: 0; display: flex; flex-direction: column; border-top: 1px solid #e2e4e8; }
+.log-header-btn { width: 100%; height: 28px; border: none; border-bottom: 1px solid #e2e4e8; cursor: pointer; text-align: left; }
+.log-dock.collapsed .log-header-btn { border-bottom: none; }
+.log-dock .live-stream-logger { max-height: 112px; min-height: 44px; overflow-y: auto; }
+
+/* Style C 2-color rationing & micro-layout normalization for TriageRow inside /gov */
+.cyber-queue-item :deep(*) {
+  border-radius: 1px !important;
+  box-shadow: none !important;
+  font-variant-numeric: tabular-nums;
+}
+.cyber-queue-item :deep(.triage-row),
+.cyber-queue-item :deep(.row-card) {
+  border: none !important;
+  border-left: 4px solid #9ca3af !important;
+  padding: 5px 4px 5px 10px !important;
+  background: transparent !important;
+  gap: 6px !important;
+}
+.cyber-queue-item :deep(.triage-row.p1) {
+  border-left: 4px solid #ef4444 !important;
+}
+.cyber-queue-item :deep(.triage-row.p2) {
+  border-left: 4px solid #ef4444 !important;
+}
+.cyber-queue-item :deep(.triage-row.highlight) {
+  background: #f4f5f6 !important;
+  border-left-color: #111318 !important;
+}
+.cyber-queue-item :deep(.triage-rank) {
+  font-family: 'IBM Plex Mono', 'SF Mono', ui-monospace, monospace !important;
+  font-size: 10px !important;
+  font-weight: 700 !important;
+  color: #71717a !important;
+  min-width: 18px !important;
+}
+.cyber-queue-item :deep(.status-icon),
+.cyber-queue-item :deep(.st-icon),
+.cyber-queue-item :deep(.badge svg),
+.cyber-queue-item :deep(.source-badge svg),
+.cyber-queue-item :deep(.muted svg) {
+  display: none !important;
+}
+/* Boxless bright coloured text for ALL status levels in /gov */
+.cyber-queue-item :deep(.badge) {
+  font-family: 'IBM Plex Mono', 'SF Mono', ui-monospace, monospace !important;
+  font-size: 9.5px !important;
+  font-weight: 800 !important;
+  letter-spacing: 0.04em !important;
+  text-transform: uppercase !important;
+  border-radius: 0 !important;
+  padding: 0 !important;
+  background: transparent !important;
+  border: none !important;
+  color: #3f3f46 !important;
+}
+.cyber-queue-item :deep(.triage-row.p2 .badge),
+.cyber-queue-item :deep(.badge-injured),
+.cyber-queue-item :deep(.badge-awaiting),
+.cyber-queue-item :deep(.badge-pot-missing),
+.cyber-queue-item :deep(.triage-row.p1 .badge),
+.cyber-queue-item :deep(.badge-need-help),
+.cyber-queue-item :deep(.badge-missing) {
+  color: #ef4444 !important;
+  background: transparent !important;
+  border: none !important;
+}
+.cyber-queue-item :deep(.floor-tag),
+.cyber-queue-item :deep(.source-badge) {
+  font-family: 'IBM Plex Mono', 'SF Mono', ui-monospace, monospace !important;
+  font-size: 9px !important;
+  font-weight: 600 !important;
+  color: #52525b !important;
+  background: transparent !important;
+  border: none !important;
+  padding: 0 !important;
+  white-space: nowrap !important;
+}
+.cyber-queue-item :deep(.floor-tag)::before,
+.cyber-queue-item :deep(.source-badge)::before {
+  content: '[';
+}
+.cyber-queue-item :deep(.floor-tag)::after,
+.cyber-queue-item :deep(.source-badge)::after {
+  content: ']';
+}
+.cyber-queue-item :deep(.muted) {
+  font-family: 'IBM Plex Mono', 'SF Mono', ui-monospace, monospace !important;
+  font-size: 9.5px !important;
+  line-height: 1.45 !important;
+  color: #52525b !important;
+}
+/* Keep metadata & phone flowing inline to prevent orphan leading dot wrap */
+.cyber-queue-item :deep(.muted .inline-ico) {
+  display: inline !important;
+  color: #52525b !important;
+}
+.cyber-queue-item :deep(.triage-row.p1 .muted .inline-ico[style*="need-help"]) {
+  color: #c81e1e !important;
+}
+.tsp-alert-bar {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 7px 10px;
+  margin-bottom: 8px;
+  background: #fef3c7;
+  border: 1.5px solid #d97706;
+  color: #92400e;
+  font-family: 'IBM Plex Mono', 'SF Mono', ui-monospace, monospace;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+}
+.tsp-alert-bar:hover {
+  background: #fde68a;
+}
+.tsp-alert-cta {
+  text-decoration: underline;
+}
+.disaster-deact-btn {
+  padding: 2px 7px;
+  border: 1px solid #dc2626;
+  background: #fff;
+  color: #dc2626;
+  font-family: 'IBM Plex Mono', 'SF Mono', ui-monospace, monospace;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+}
+.disaster-deact-btn:hover {
+  background: #dc2626;
+  color: #fff;
+}
 </style>

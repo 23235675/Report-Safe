@@ -32,6 +32,11 @@ const routes = [
     name: 'quick-reply', 
     component: () => import('../views/QuickReplyView.vue') 
   },
+  ...(import.meta.env.VITE_DEMO_MODE === 'true' ? [{
+    path: '/demo',
+    name: 'demo',
+    component: () => import('../views/DemoDirectorView.vue')
+  }] : []),
 ];
 
 const router = createRouter({

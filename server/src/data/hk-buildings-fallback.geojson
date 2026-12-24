@@ -1,0 +1,166 @@
+{
+  "type": "FeatureCollection",
+  "name": "hk_csdi_buildings_fallback",
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {
+        "csuid": "HK-CSDI-FALLBACK-001",
+        "name_tc": "滙豐總行大廈",
+        "name_en": "HSBC Main Building",
+        "district": "中西區",
+        "height_m": 179,
+        "floors": 44,
+        "building_type": "Commercial"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [[[114.1590, 22.2797], [114.1598, 22.2797], [114.1598, 22.2803], [114.1590, 22.2803], [114.1590, 22.2797]]]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "csuid": "HK-CSDI-FALLBACK-002",
+        "name_tc": "國際金融中心二期",
+        "name_en": "Two International Finance Centre",
+        "district": "中西區",
+        "height_m": 412,
+        "floors": 88,
+        "building_type": "Commercial"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [[[114.1578, 22.2850], [114.1588, 22.2850], [114.1588, 22.2858], [114.1578, 22.2858], [114.1578, 22.2850]]]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "csuid": "HK-CSDI-FALLBACK-003",
+        "name_tc": "中銀大廈",
+        "name_en": "Bank of China Tower",
+        "district": "中西區",
+        "height_m": 367,
+        "floors": 70,
+        "building_type": "Commercial"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [[[114.1610, 22.2790], [114.1619, 22.2790], [114.1619, 22.2797], [114.1610, 22.2797], [114.1610, 22.2790]]]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "csuid": "HK-CSDI-FALLBACK-004",
+        "name_tc": "長江集團中心",
+        "name_en": "Cheung Kong Center",
+        "district": "中西區",
+        "height_m": 283,
+        "floors": 62,
+        "building_type": "Commercial"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [[[114.1600, 22.2792], [114.1608, 22.2792], [114.1608, 22.2799], [114.1600, 22.2799], [114.1600, 22.2792]]]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "csuid": "HK-CSDI-FALLBACK-005",
+        "name_tc": "金鐘道政府合署",
+        "name_en": "Queensway Government Offices",
+        "district": "中西區",
+        "height_m": 199,
+        "floors": 47,
+        "building_type": "Government"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [[[114.1636, 22.2778], [114.1646, 22.2778], [114.1646, 22.2786], [114.1636, 22.2786], [114.1636, 22.2778]]]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "csuid": "HK-CSDI-FALLBACK-006",
+        "name_tc": "旺角朗豪坊辦公大樓",
+        "name_en": "Langham Place Office Tower",
+        "district": "油尖旺區",
+        "height_m": 255,
+        "floors": 59,
+        "building_type": "Commercial"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [[[114.1681, 22.3178], [114.1691, 22.3178], [114.1691, 22.3186], [114.1681, 22.3186], [114.1681, 22.3178]]]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "csuid": "HK-CSDI-FALLBACK-007",
+        "name_tc": "時代廣場一座",
+        "name_en": "Times Square Tower 1",
+        "district": "灣仔區",
+        "height_m": 194,
+        "floors": 46,
+        "building_type": "Commercial"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [[[114.1818, 22.2779], [114.1828, 22.2779], [114.1828, 22.2787], [114.1818, 22.2787], [114.1818, 22.2779]]]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "csuid": "HK-CSDI-FALLBACK-008",
+        "name_tc": "海港城港威大廈",
+        "name_en": "Harbour City The Gateway",
+        "district": "油尖旺區",
+        "height_m": 165,
+        "floors": 36,
+        "building_type": "Commercial"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [[[114.1682, 22.2952], [114.1693, 22.2952], [114.1693, 22.2961], [114.1682, 22.2961], [114.1682, 22.2952]]]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "csuid": "HK-CSDI-FALLBACK-009",
+        "name_tc": "海怡半島第1座",
+        "name_en": "South Horizons Block 1",
+        "district": "南區",
+        "height_m": 118,
+        "floors": 38,
+        "building_type": "Residential"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [[[114.1547, 22.2435], [114.1557, 22.2435], [114.1557, 22.2443], [114.1547, 22.2443], [114.1547, 22.2435]]]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "csuid": "HK-CSDI-FALLBACK-010",
+        "name_tc": "香港會議展覽中心",
+        "name_en": "Hong Kong Convention and Exhibition Centre",
+        "district": "灣仔區",
+        "height_m": 78,
+        "floors": 14,
+        "building_type": "Civic"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [[[114.1722, 22.2825], [114.1742, 22.2825], [114.1742, 22.2841], [114.1722, 22.2841], [114.1722, 22.2825]]]
+      }
+    }
+  ]
+}

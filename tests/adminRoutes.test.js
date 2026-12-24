@@ -239,3 +239,21 @@ describe('finding #4 — enum validation returns 400, not 500', () => {
     expect(res.status).toBe(400);
   });
 });
+
+describe('HKO auto-trigger settings', () => {
+  it('GET and PATCH /api/admin/settings/auto-trigger toggle and audit', async () => {
+    const get1 = await authed('/api/admin/settings/auto-trigger');
+    expect(get1.status).toBe(200);
+    expect((await get1.json()).data.enabled).toBe(false);
+
+    const patch = await authed('/api/admin/settings/auto-trigger', {
+      method: 'PATCH',
+      body: JSON.stringify({ enabled: true }),
+    });
+    expect(patch.status).toBe(200);
+    expect((await patch.json()).data.enabled).toBe(true);
+
+    const get2 = await authed('/api/admin/settings/auto-trigger');
+    expect((await get2.json()).data.enabled).toBe(true);
+  });
+});

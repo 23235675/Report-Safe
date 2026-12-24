@@ -4,7 +4,7 @@
       <h1>Are you safe?</h1>
       <p>Please update your status.</p>
       <div class="actions">
-        <button class="btn safe" :disabled="submitting" @click="submit('safe')">I am Safe</button>
+        <button class="btn safe" :disabled="submitting" @click="submit('SAFE')">I am Safe</button>
         <button class="btn help" :disabled="submitting" @click="submit('need_help')">Need Help</button>
         <button class="btn trapped" :disabled="submitting" @click="submit('trapped')">Trapped</button>
       </div>

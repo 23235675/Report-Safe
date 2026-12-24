@@ -1,0 +1,90 @@
+[
+  {
+    "id": "had-cw-01",
+    "name": "西營盤社區綜合大樓臨時庇護中心",
+    "name_en": "Sai Ying Pun Community Complex Temporary Shelter",
+    "district": "中西區",
+    "address": "香港西營盤高街2號3樓",
+    "lat": 22.2862,
+    "lng": 114.1427,
+    "type": "shelter",
+    "source": "had_official"
+  },
+  {
+    "id": "had-wc-01",
+    "name": "銅鑼灣社區中心臨時庇護中心",
+    "name_en": "Causeway Bay Community Centre Temporary Shelter",
+    "district": "灣仔區",
+    "address": "香港北角福蔭道7號3樓",
+    "lat": 22.2886,
+    "lng": 114.1912,
+    "type": "shelter",
+    "source": "had_official"
+  },
+  {
+    "id": "had-so-01",
+    "name": "利東社區會堂臨時庇護中心",
+    "name_en": "Lei Tung Community Hall Temporary Shelter",
+    "district": "南區",
+    "address": "香港鴨脷洲利東邨",
+    "lat": 22.2414,
+    "lng": 114.1563,
+    "type": "shelter",
+    "source": "had_official"
+  },
+  {
+    "id": "had-ytm-01",
+    "name": "梁顯利油麻地社區中心臨時庇護中心",
+    "name_en": "Henry G. Leong Yaumatei Community Centre Temporary Shelter",
+    "district": "油尖旺區",
+    "address": "九龍油麻地眾坊街60號",
+    "lat": 22.3106,
+    "lng": 114.1706,
+    "type": "shelter",
+    "source": "had_official"
+  },
+  {
+    "id": "had-ssp-01",
+    "name": "南昌社區中心臨時庇護中心",
+    "name_en": "Nam Cheong Community Centre Temporary Shelter",
+    "district": "深水埗區",
+    "address": "九龍深水埗昌新里1號",
+    "lat": 22.3272,
+    "lng": 114.1586,
+    "type": "shelter",
+    "source": "had_official"
+  },
+  {
+    "id": "had-kc-01",
+    "name": "紅磡社區會堂臨時庇護中心",
+    "name_en": "Hung Hom Community Hall Temporary Shelter",
+    "district": "九龍城區",
+    "address": "九龍紅磡庇利街42號九龍城政府合署1樓",
+    "lat": 22.3119,
+    "lng": 114.1886,
+    "type": "shelter",
+    "source": "had_official"
+  },
+  {
+    "id": "had-st-01",
+    "name": "隆亨社區中心臨時庇護中心",
+    "name_en": "Lung Hang Estate Community Centre Temporary Shelter",
+    "district": "沙田區",
+    "address": "新界沙田隆亨邨",
+    "lat": 22.3688,
+    "lng": 114.1795,
+    "type": "shelter",
+    "source": "had_official"
+  },
+  {
+    "id": "had-tw-01",
+    "name": "梨木樹社區會堂臨時庇護中心",
+    "name_en": "Lei Muk Shue Community Hall Temporary Shelter",
+    "district": "荃灣區",
+    "address": "新界荃灣梨木樹邨康樹樓地下",
+    "lat": 22.3774,
+    "lng": 114.1361,
+    "type": "shelter",
+    "source": "had_official"
+  }
+]

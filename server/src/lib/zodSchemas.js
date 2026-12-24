@@ -1,6 +1,7 @@
 'use strict';
 
 const { z } = require('zod');
+const { CANONICAL_STATUSES } = require('./reportStatus');
 
 const latSchema = z.number().min(-90).max(90);
 const lngSchema = z.number().min(-180).max(180);
@@ -105,7 +106,7 @@ const personalIdSchema = z
 const ReportSchema = z.object({
   id:            z.string().min(1).optional(),
   name:          z.string().min(1, 'name is required').max(120),
-  status:        z.enum(['safe', 'injured', 'need_help', 'awaiting_response', 'potentially_missing', 'missing', 'verified_missing', 'rescued', 'deceased']),
+  status:        z.enum(CANONICAL_STATUSES),
   // lat/lng are optional at the schema layer: a web PROXY report carries no
   // location of its own (A6) — the server resolves it from the affected
   // person. The reports route still REQUIRES coordinates for self/mobile reports.
@@ -121,6 +122,8 @@ const ReportSchema = z.object({
   // When personal_id IS present it must be a valid HKID.
   phone:         z.string().max(40).optional().nullable(),
   personal_id:   personalIdSchema.optional().nullable(),
+  floor:         z.string().optional().nullable(),
+  floor_num:     z.number().nullable().optional(),
   created_at:    z.number().int().positive().optional(),
   relay_count:   z.number().int().min(0).optional(),
   disaster_id:   z.string().optional().nullable(),
@@ -131,6 +134,7 @@ const ReportSchema = z.object({
   // the person the report is filed for (reported_for_user_id).
   user_id:              z.string().optional().nullable(),
   reported_for_user_id: z.string().optional().nullable(),
+  location_precision:   z.enum(['gps', 'cached', 'dev_override', 'fallback']).optional().nullable(),
 });
 
 /** Validates the body of POST /api/disasters/trigger. */
@@ -140,8 +144,10 @@ const ManualDisasterSchema = z.object({
   severity:    z.number().int().min(0).max(5).optional().nullable(),
   lat:         latSchema,
   lng:         lngSchema,
-  radius_km:   z.number().positive(),
-  description: z.string().max(500).optional().nullable(),
+  radius_km:     z.number().positive(),
+  description:   z.string().max(500).optional().nullable(),
+  affected_zone: z.array(z.tuple([latSchema, lngSchema])).min(3).optional().nullable(),
+  zone_color:    z.string().max(32).optional().nullable(),
 });
 
 /** Validates the query string of GET /api/reports/rescue. */
@@ -342,17 +348,21 @@ const TspTowerSchema = z.object({
 });
 
 const QuickReplySchema = z.object({
-  status: z.enum(['SAFE', 'DISTRESS']),
-  additional_info: z.string().max(255).optional(),
-  lat: z.number().optional(),
-  lng: z.number().optional()
+  status: z.enum(['SAFE', 'DISTRESS', 'safe', 'need_help', 'trapped', 'injured']),
+  additional_info: z.string().max(255).optional().nullable(),
+  lat: z.number().min(-90).max(90).optional().nullable(),
+  lng: z.number().min(-180).max(180).optional().nullable(),
 });
 
 const HeatmapQuerySchema = z.object({
-  minLat: z.coerce.number(),
-  maxLat: z.coerce.number(),
-  minLng: z.coerce.number(),
-  maxLng: z.coerce.number()
+  minLat: z.coerce.number().min(-90).max(90).optional().default(-90),
+  maxLat: z.coerce.number().min(-90).max(90).optional().default(90),
+  minLng: z.coerce.number().min(-180).max(180).optional().default(-180),
+  maxLng: z.coerce.number().min(-180).max(180).optional().default(180),
+  include_cleared: z
+    .union([z.boolean(), z.string()])
+    .optional()
+    .transform((v) => v === true || v === 'true'),
 });
 
 const BatchRelaySchema = z.object({
@@ -363,7 +373,9 @@ const BatchRelaySchema = z.object({
       timestamp: z.string().datetime(),
       status: z.enum(['SAFE', 'MISSING', 'UNRESPONSIVE', 'safe', 'injured', 'need_help', 'awaiting_response', 'potentially_missing', 'missing', 'verified_missing', 'rescued', 'deceased']),
       lat: z.number().min(-90).max(90),
-      lng: z.number().min(-180).max(180)
+      lng: z.number().min(-180).max(180),
+      floor: z.string().max(40).optional().nullable(),
+      medical_notes: z.string().max(2000).optional().nullable(),
     }),
     signature: z.string()
   }))
@@ -372,12 +384,129 @@ const BatchRelaySchema = z.object({
 const ZoneClearanceSchema = z.object({
   rescuerId: z.string().uuid().optional(),
   clearanceNotes: z.string().optional(),
-  timestamp: z.string().datetime()
+  timestamp: z.string().datetime().optional(),
+  floor_from: z.number().optional(),
+  floor_to: z.number().optional()
 });
 
+/** Validates PATCH /api/disasters/:id/classification (independent per-axis override). */
+const ClassificationOverrideSchema = z.object({
+  life_threat:  z.boolean().nullable().optional(),
+  connectivity: z.enum(['ONLINE', 'DEGRADED_OFFLINE']).nullable().optional(),
+  clear_all:    z.boolean().optional(),
+  reason:       z.string().max(500).optional().nullable(),
+}).refine(
+  (d) => d.clear_all === true || d.life_threat !== undefined || d.connectivity !== undefined,
+  { message: 'Provide life_threat, connectivity, or clear_all: true.' }
+);
+
+// ── Phase 2: Frontline Multi-Source Signal Fusion (FR-7.4, FR-7.5, NFR-SEC-05) ─
+
+const FRONTLINE_SOURCE_TYPES = Object.freeze([
+  '999_call',
+  'cfats_fire',
+  'tsp_anomaly',
+  'social_sensor',
+  'bystander_app',
+  'traffic_ais',
+]);
+
+/**
+ * Scrub Hong Kong phone numbers (+852 / 8-digit) and HKID patterns from free-text
+ * signal summaries before persisting to `frontline_signals` (NFR-SEC-05 / PDPO).
+ */
+function scrubSignalSummary(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  return trimmed
+    // HKID: 1-2 letters + 6 digits + parenthesized or bare check digit
+    .replace(/\b[A-Za-z]{1,2}\d{6}(?:\([0-9Aa]\)|[0-9Aa]\b)/g, '[REDACTED]')
+    // HK phone: optional +852 / 852 + 8 digits (allowing spaces or hyphens)
+    .replace(/(?:\+?852[\s-]?)?[2-9]\d{3}[\s-]?\d{4}\b/g, '[REDACTED]')
+    .slice(0, 500);
+}
+
+/**
+ * Strict Zod schema for POST /api/signals/ingest.
+ * `.strict()` rejects any unknown/PII keys (`phone`, `personal_id`, `name`, `email`, etc.)
+ * with HTTP 400 so citizen PII can never enter `frontline_signals`.
+ */
+const FrontlineSignalIngestSchema = z.object({
+  source_type:      z.enum(FRONTLINE_SOURCE_TYPES),
+  lat:              latSchema,
+  lng:              lngSchema,
+  severity:         z.number().int().min(1).max(5).optional().default(3),
+  summary:          z.string().max(500).optional().nullable(),
+  life_threat_tags: z.array(z.string().min(1).max(40)).max(10).optional().default([]),
+  idempotency_key:  z.string().min(1).max(128).optional(),
+  observed_at:      z.number().int().positive().optional(),
+  metadata:         z.record(z.string(), z.union([z.string().max(120), z.number(), z.boolean()])).optional(),
+}).strict();
+
+const CandidateConfirmSchema = z.object({
+  type:        z.string().min(1).max(60).optional(),
+  radius_km:   z.number().positive().max(100).optional(),
+  severity:    z.number().int().min(1).max(5).optional(),
+  description: z.string().max(500).optional(),
+}).optional().default({});
+
+const CandidateDismissSchema = z.object({
+  reason: z.string().max(500).optional(),
+}).optional().default({});
+
+// ── Phase 3A: Situational Roster & Spatiotemporal Forecast Query Schemas ──────
+
+const RosterQuerySchema = z.object({
+  grid_id: z.string().min(1).max(64).optional(),
+  bucket:  z.enum(['all', 'safe', 'in_danger', 'unresponsive', 'deceased']).optional().default('all'),
+  status:  z.string().min(1).max(40).optional(),
+  limit:   z.coerce.number().int().min(1).max(100).optional().default(50),
+  offset:  z.coerce.number().int().min(0).optional().default(0),
+});
+
+const ForecastQuerySchema = z.object({
+  horizons: z
+    .string()
+    .optional()
+    .default('15,30')
+    .transform((raw) =>
+      raw
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .map((s) => Number(s))
+    )
+    .refine(
+      (arr) => arr.length >= 1 && arr.length <= 6 && arr.every((n) => Number.isInteger(n) && n >= 1 && n <= 180),
+      { message: 'horizons must be 1–6 comma-separated integers between 1 and 180 minutes (e.g. 15,30).' }
+    ),
+});
+
+function parseFloorNum(floor) {
+  if (floor == null) return null;
+  const s = String(floor).trim().toUpperCase();
+  if (!s || s === 'UNKNOWN') return null;
+  if (/^G(\/F|F)?$/.test(s)) return 0;
+  const bMatch = /^B(\d+)(\/F|F)?$/.exec(s);
+  if (bMatch) return -Number(bMatch[1]);
+  const fMatch = /^(-?\d+)(\/F|F)?$/.exec(s);
+  if (fMatch) return Number(fMatch[1]);
+  return null;
+}
+
 module.exports = {
+  parseFloorNum,
   BatchRelaySchema,
   ZoneClearanceSchema,
+  ClassificationOverrideSchema,
+  FRONTLINE_SOURCE_TYPES,
+  scrubSignalSummary,
+  FrontlineSignalIngestSchema,
+  CandidateConfirmSchema,
+  CandidateDismissSchema,
+  RosterQuerySchema,
+  ForecastQuerySchema,
   IncidentCreateSchema,
   IncidentRespondSchema,
   ResponderProfileSchema,

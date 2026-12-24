@@ -26,6 +26,7 @@ export interface PendingReport {
   lng:           number;
   medical_notes?: string | null;
   phone?:         string | null;
+  floor?:         string | null;
   /** Normalised HKID — mandatory in the form; nullable for legacy queued reports. */
   personal_id?:  string | null;
   created_at:    number;
@@ -33,6 +34,7 @@ export interface PendingReport {
   reported_by?:  'self' | 'family' | null;
   reporter_name?: string | null;
   user_type?:    'mobile' | 'web';
+  location_precision?: 'gps' | 'cached' | 'dev_override' | 'fallback' | null;
 }
 
 export interface CivilianReport {
@@ -41,8 +43,11 @@ export interface CivilianReport {
   /** null = registered person with no report yet (search now hits the users dir). */
   status:        ReportStatus | null;
   updated_at:    number | null;
-  coarse_lat:    number | null;
-  coarse_lng:    number | null;
+  coarse_lat?:   number | null;
+  coarse_lng?:   number | null;
+  fuzzy_lat?:    number | null;
+  fuzzy_lng?:    number | null;
+  fuzzy_radius_m?: number | null;
   /** Masked phone for public display, e.g. "····4567". */
   phone_masked?: string | null;
   reported_by?:  string | null;
@@ -63,19 +68,57 @@ export interface Stats {
   active_disasters:    number;
 }
 
+export type PublicQuadrant = 'CASE_1' | 'CASE_2' | 'CASE_3' | 'CASE_4';
+
+export interface PublicPosture {
+  quadrant:     PublicQuadrant;
+  life_threat:  boolean;
+  connectivity: 'ONLINE' | 'DEGRADED_OFFLINE';
+  updated_at:   number;
+}
+
+export interface PublicEvacuationCell {
+  grid_id:    string;
+  center_lat: number;
+  center_lng: number;
+  bounds:     [[number, number], [number, number]];
+}
+
+export interface PublicEvacuationAdvisory {
+  disaster_id:     string;
+  horizon_min:     number;
+  confidence:      'MEDIUM' | 'HIGH';
+  avoid_direction: string;
+  safe_direction:  string;
+  expires_at:      number;
+  emerging_cells:  PublicEvacuationCell[];
+}
+
+export interface BystanderSignalPayload {
+  source_type:      'bystander_app';
+  lat:              number;
+  lng:              number;
+  severity:         number;
+  life_threat_tags: string[];
+  summary?:         string | null;
+  idempotency_key:  string;
+  observed_at?:     number;
+}
+
 export interface Disaster {
-  id:          string;
-  type:        string;
-  magnitude:   number | null;
+  id:             string;
+  type:           string;
+  magnitude:      number | null;
   /** 1–5 number OR a string label ("moderate"/"high") — normalise via severityRank. */
-  severity:    number | string | null;
-  lat:         number;
-  lng:         number;
-  radius_km:   number;
-  description: string | null;
-  started_at:  number;
-  ended_at:    number | null;
-  active:      boolean;
+  severity:       number | string | null;
+  lat:            number;
+  lng:            number;
+  radius_km:      number;
+  description:    string | null;
+  started_at:     number;
+  ended_at:       number | null;
+  active:         boolean;
+  public_posture?: PublicPosture | null;
 }
 
 // Android emulator can't reach the host via localhost — it maps the host to the
@@ -184,6 +227,52 @@ export async function getDisasters(): Promise<Disaster[]> {
   }
 }
 
+/** Sanitized +15m preemptive evacuation advisories across active disasters (FR-9.2). */
+export async function getPublicAdvisories(): Promise<PublicEvacuationAdvisory[]> {
+  try {
+    const res = await fetchWithTimeout(`${API_BASE_URL}/api/disasters/public-advisories`);
+    if (!res.ok) return [];
+    const body = (await res.json()) as { data?: PublicEvacuationAdvisory[] };
+    return Array.isArray(body.data) ? body.data : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Submit a citizen bystander hazard signal (`bystander_app`, FR-9.3).
+ * Handles transparent token refresh on 401 expiry and treats 200 `{ ok: true, deduplicated: true }`
+ * as a clean success.
+ */
+export async function submitBystanderSignal(
+  payload: BystanderSignalPayload,
+  retried = false,
+): Promise<{ ok: boolean; deduplicated?: boolean; status?: number; error?: string }> {
+  try {
+    const token = getAccessToken();
+    if (!token) return { ok: false, status: 401, error: 'Unauthorized' };
+    const res = await fetchWithTimeout(`${API_BASE_URL}/api/signals/ingest`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(payload),
+    });
+    let body: any = null;
+    try { body = await res.json(); } catch { body = null; }
+    if (!res.ok) {
+      if (res.status === 401 && body?.code === 'token_expired' && !retried) {
+        if (await refreshAccessToken()) return submitBystanderSignal(payload, true);
+      }
+      return { ok: false, status: res.status, error: body?.error };
+    }
+    return { ok: true, deduplicated: Boolean(body?.deduplicated) };
+  } catch {
+    return { ok: false };
+  }
+}
+
 /**
  * Register this device's native push handle + last known location so the server
  * can wake a CLOSED app with a remote disaster push (Azure Notification Hubs).
@@ -234,6 +323,9 @@ export function clearAuthSession(): void {
 function getAccessToken(): string | null {
   try { return userStorage.get(ACCESS_KEY); } catch { return null; }
 }
+export function hasAccessToken(): boolean {
+  return Boolean(getAccessToken());
+}
 function getRefreshToken(): string | null {
   try { return userStorage.get(REFRESH_KEY); } catch { return null; }
 }
@@ -261,6 +353,21 @@ export function currentUserRole(): string | null {
 /** True for gov/volunteer users who may manage shelters + moderate safe places. */
 export function canManageFacilities(): boolean {
   return ['volunteer', 'government'].includes(currentUserRole() || '');
+}
+
+/** Request an SMS OTP verification code for registration/login (GAP-11). */
+export async function requestOtp(phone: string): Promise<{ ok: boolean; dev_code?: string }> {
+  const res = await fetchWithTimeout(`${API_BASE_URL}/api/users/request-otp`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ phone }),
+  });
+  let body: any = null;
+  try { body = await res.json(); } catch { body = null; }
+  if (!res.ok) {
+    throw new Error(body?.error || `OTP request failed: ${res.status}`);
+  }
+  return body;
 }
 
 /** Create an account → returns { user, access_token, refresh_token }. Throws on failure. */
@@ -577,6 +684,13 @@ export async function setResponderProfile(payload: {
   const uid = currentUserId();
   if (!uid) throw new Error('Sign in first to become a responder.');
   await authedRequest(`/api/users/${uid}/responder`, { method: 'PATCH', body: JSON.stringify(payload) });
+}
+
+/** PDPO DPP6 account erasure cascade. */
+export async function deleteAccount(): Promise<void> {
+  const uid = currentUserId();
+  if (!uid) throw new Error('No signed-in account.');
+  await authedRequest(`/api/users/${uid}`, { method: 'DELETE' });
 }
 
 export async function batchRelayReports(relayId: string, reports: { originalPayload: any; signature: string }[]): Promise<{ ok: boolean; processed?: number; total?: number; status?: number; error?: string }> {

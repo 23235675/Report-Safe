@@ -1,15 +1,17 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted } from 'vue';
-import { useRouter } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import {
   searchByName, listLovedOnes, addLovedOne, confirmLovedOne, removeLovedOne, currentUserId,
 } from '../api.js';
 import AppIcon from '../components/AppIcon.vue';
 import StatusBadge from '../components/StatusBadge.vue';
 import VisibilityChip from '../components/VisibilityChip.vue';
+import LeafletMap from '../components/LeafletMap.vue';
 import { statusColor, genderIcon } from '../iconography.js';
 import { t } from '../i18n/index.js';
 
+const route  = useRoute();
 const router = useRouter();
 
 /* ── Loved ones (real account links) ─────────────────────────────── */
@@ -116,6 +118,15 @@ function relativeTime(ts) {
 
 const ALERT_STATUSES = new Set(['need_help', 'awaiting_response', 'potentially_missing', 'missing']);
 function isAlert(s) { return ALERT_STATUSES.has(s); }
+const fuzzyMapReports = computed(() =>
+  results.value.filter((r) => typeof (r.fuzzy_lat ?? r.coarse_lat) === 'number' && typeof (r.fuzzy_lng ?? r.coarse_lng) === 'number')
+    .map((r) => ({
+      ...r,
+      fuzzy_lat: r.fuzzy_lat ?? r.coarse_lat,
+      fuzzy_lng: r.fuzzy_lng ?? r.coarse_lng,
+      fuzzy_radius_m: r.fuzzy_radius_m || 250,
+    }))
+);
 
 function onFocus() { loadLinks(); }
 
@@ -133,6 +144,8 @@ onMounted(() => {
   loadLinks();
   window.addEventListener('focus', onFocus);
   startPolling();
+  const initialQ = typeof route.query.q === 'string' ? route.query.q.trim() : '';
+  if (initialQ) onSearch(initialQ);
 });
 
 onUnmounted(() => {
@@ -280,6 +293,9 @@ onUnmounted(() => {
 
     <div v-else-if="results.length > 0">
       <div class="section-label inline-ico"><AppIcon name="list" :size="13" /> {{ $t('family.searchResults', { n: results.length }) }}</div>
+      <div v-if="fuzzyMapReports.length > 0" class="fuzzy-map-box">
+        <LeafletMap :reports="fuzzyMapReports" />
+      </div>
       <div class="list">
         <div
           v-for="r in results"
@@ -297,8 +313,8 @@ onUnmounted(() => {
                 <template v-if="r.status">
                   <span>·</span>
                   <span class="inline-ico"><AppIcon name="time" :size="13" /> {{ relativeTime(r.updated_at) }}</span>
-                  <span v-if="r.coarse_lat != null">·</span>
-                  <span v-if="r.coarse_lat != null" class="inline-ico"><AppIcon name="globe" :size="13" /> ~{{ r.coarse_lat }}, {{ r.coarse_lng }}</span>
+                  <span v-if="(r.fuzzy_lat ?? r.coarse_lat) != null">·</span>
+                  <span v-if="(r.fuzzy_lat ?? r.coarse_lat) != null" class="inline-ico"><AppIcon name="globe" :size="13" /> ~{{ Number(r.fuzzy_lat ?? r.coarse_lat).toFixed(3) }}, {{ Number(r.fuzzy_lng ?? r.coarse_lng).toFixed(3) }} (500m)</span>
                   <span v-if="r.reported_by === 'family'" class="inline-ico" style="color: var(--awaiting);">
                     · <AppIcon name="people" :size="13" /> {{ $t('family.via', { name: r.reporter_name || $t('family.familyMember') }) }}
                   </span>
@@ -367,5 +383,10 @@ onUnmounted(() => {
   margin-top: var(--sp-6); padding: var(--sp-3) var(--sp-4);
   background: var(--bg-raised); border: 1px solid var(--border-line);
   border-radius: var(--radius-md); font-size: 13px; color: var(--text-lo); line-height: 1.6;
+}
+.fuzzy-map-box {
+  height: 240px; margin-bottom: var(--sp-4);
+  border-radius: var(--radius-md); overflow: hidden;
+  border: 1px solid var(--border-line);
 }
 </style>

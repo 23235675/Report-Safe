@@ -10,15 +10,28 @@ import type { PendingReport } from '../mobile/src/api/apiClient';
 const mocks = vi.hoisted(() => {
   type Entry = { payload: PendingReport; status: string; relay_peer_id: string | null };
   const store = new Map<string, Entry>();
+  const meshRelays: Array<{ id: string; payload: PendingReport; signature: string }> = [];
   const state = { connected: false, peers: [] as Array<{ id: string; signalStrength: number; hasInternet: boolean }> };
+  let receiveCb: ((reports: PendingReport[], fromPeer: { id: string; signalStrength: number; hasInternet: boolean }) => void) | null = null;
   // apiClient.submitReport resolves to { ok, id? }; syncService destructures { ok }.
   const apiSubmit = vi.fn(async (_r: PendingReport) => ({ ok: true }));
+  const batchRelay = vi.fn(async (_relayId: string, _reports: any[]) => ({ ok: true, processed: _reports.length, total: _reports.length }));
   const sendToPeer = vi.fn(async () => true);
-  return { store, state, apiSubmit, sendToPeer };
+  return {
+    store,
+    meshRelays,
+    state,
+    apiSubmit,
+    batchRelay,
+    sendToPeer,
+    setReceiveCb: (cb: typeof receiveCb) => { receiveCb = cb; },
+    getReceiveCb: () => receiveCb,
+  };
 });
 
 vi.mock('../mobile/src/api/apiClient', () => ({
   submitReport: mocks.apiSubmit,
+  batchRelayReports: mocks.batchRelay,
   API_BASE_URL: 'http://localhost:3001',
 }));
 
@@ -47,8 +60,16 @@ vi.mock('../mobile/src/db/outboxDb', () => ({
       }
     }),
     getAll: vi.fn(async () => [...mocks.store.values()]),
-    getPendingMeshRelays: vi.fn(async () => []),
-    markMeshRelaysSent: vi.fn(async () => {}),
+    enqueueMeshRelay: vi.fn(async (payload: PendingReport, _peerId: string, signature: string) => {
+      mocks.meshRelays.push({ id: `relay-${mocks.meshRelays.length + 1}`, payload, signature });
+    }),
+    getPendingMeshRelays: vi.fn(async () => [...mocks.meshRelays]),
+    markMeshRelaysSent: vi.fn(async (ids: string[]) => {
+      for (const id of ids) {
+        const idx = mocks.meshRelays.findIndex((m) => m.id === id);
+        if (idx !== -1) mocks.meshRelays.splice(idx, 1);
+      }
+    }),
   },
 }));
 
@@ -65,12 +86,12 @@ vi.mock('../mobile/src/mesh/MockMeshTransport', () => ({
   meshTransport: {
     discoverPeers: vi.fn(async () => mocks.state.peers),
     sendToPeer: mocks.sendToPeer,
-    onReceive: vi.fn(),
+    onReceive: vi.fn((cb: any) => { mocks.setReceiveCb(cb); }),
     stop: vi.fn(),
   },
 }));
 
-import { submitReport, attemptDelivery } from '../mobile/src/services/syncService';
+import { submitReport, attemptDelivery, initMeshListener } from '../mobile/src/services/syncService';
 
 function makeReport(id = 'rep-1'): PendingReport {
   return {
@@ -85,9 +106,11 @@ function makeReport(id = 'rep-1'): PendingReport {
 
 beforeEach(() => {
   mocks.store.clear();
+  mocks.meshRelays.length = 0;
   mocks.state.connected = false;
   mocks.state.peers = [];
   mocks.apiSubmit.mockClear();
+  mocks.batchRelay.mockClear();
   mocks.sendToPeer.mockClear();
 });
 
@@ -166,5 +189,36 @@ describe('syncService 3-layer fallback', () => {
     const online = await attemptDelivery();
     expect(online.delivered).toBe(1);
     expect(mocks.store.get('rep-c3')!.status).toBe('sent');
+  });
+
+  it('flushes queued mesh_relays even when own pending queue is empty, and never deletes on failure', async () => {
+    mocks.state.connected = true;
+    mocks.meshRelays.push({
+      id: 'relay-row-1',
+      payload: makeReport('peer-rep-1'),
+      signature: 'valid_sig',
+    });
+
+    // First attempt fails (400) → must NOT delete peer packet
+    mocks.batchRelay.mockResolvedValueOnce({ ok: false, status: 400, error: 'bad uuid' } as any);
+    await attemptDelivery();
+    expect(mocks.batchRelay).toHaveBeenCalledTimes(1);
+    expect(mocks.batchRelay.mock.calls[0][0]).toMatch(/^[0-9a-f-]{36}$/i);
+    expect(mocks.meshRelays.length).toBe(1);
+
+    // Second attempt succeeds → marked sent
+    mocks.batchRelay.mockResolvedValueOnce({ ok: true, processed: 1, total: 1 });
+    await attemptDelivery();
+    expect(mocks.meshRelays.length).toBe(0);
+  });
+
+  it('initMeshListener enqueues peer packets with valid_sig aligned to cryptoHelper', async () => {
+    initMeshListener();
+    const cb = mocks.getReceiveCb();
+    expect(cb).toBeTypeOf('function');
+    cb!([makeReport('mesh-rx-1')], { id: 'peer-1', signalStrength: 90, hasInternet: false });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(mocks.meshRelays.length).toBe(1);
+    expect(mocks.meshRelays[0].signature).toBe('valid_sig');
   });
 });

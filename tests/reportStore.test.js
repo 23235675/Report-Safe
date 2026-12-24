@@ -84,12 +84,15 @@ describe('reportStore.upsertReport', () => {
 });
 
 describe('reportStore.searchByName', () => {
-  it('returns coarse (2dp) coordinates, not exact GPS', async () => {
+  it('returns fuzzy coordinates, not exact GPS', async () => {
     await makeUserWithReport();
     const results = await reportStore.searchByName('Mei');
     expect(results).toHaveLength(1);
-    expect(results[0].coarse_lat).toBe(25.03);
-    expect(results[0].coarse_lng).toBe(121.57);
+    expect(typeof results[0].fuzzy_lat).toBe('number');
+    expect(typeof results[0].fuzzy_lng).toBe('number');
+    expect(results[0].fuzzy_radius_m).toBe(250);
+    expect(results[0].fuzzy_lat).not.toBe(25.033);
+    expect(results[0].fuzzy_lng).not.toBe(121.5654);
     expect(results[0]).not.toHaveProperty('lat');
     expect(results[0]).not.toHaveProperty('lng');
   });
@@ -128,7 +131,7 @@ describe('reportStore.searchByName', () => {
     expect(results).toHaveLength(1);
     expect(results[0].name).toBe('Chan Tai Man');
     expect(results[0].status).toBeNull();
-    expect(results[0].coarse_lat).toBeNull();
+    expect(results[0].fuzzy_lat).toBeNull();
   });
 });
 
@@ -157,6 +160,48 @@ describe('reportStore.getRescueView', () => {
     await reportStore.upsertReport(makeReport());
     const results = await reportStore.getRescueView(25.03, 121.56, 50);
     expect(results[0].personal_id).toBe('A1234563');
+  });
+
+  it('GAP-14: prioritizes P1/P2 distress reports before safe reports when total exceeds scanCap', async () => {
+    const center = { lat: 22.302, lng: 114.177 };
+    const baseTime = Date.now() - 60_000;
+
+    // Insert 1 older P1 need_help victim first
+    await collection('reports').insertOne({
+      _id: 'gap14-p1-victim',
+      name: 'Trapped Resident',
+      name_lower: 'trapped resident',
+      status: 'need_help',
+      lat: center.lat,
+      lng: center.lng,
+      created_at: baseTime,
+      updated_at: baseTime,
+      relay_count: 0,
+      user_type: 'mobile',
+      source: 'app',
+    });
+
+    // Insert 6 newer safe reports (more than scanCap = 5)
+    const safeDocs = Array.from({ length: 6 }, (_, i) => ({
+      _id: `gap14-safe-${i}`,
+      name: `Safe Neighbor ${i}`,
+      name_lower: `safe neighbor ${i}`,
+      status: 'safe',
+      lat: center.lat,
+      lng: center.lng,
+      created_at: baseTime + (i + 1) * 1000,
+      updated_at: baseTime + (i + 1) * 1000,
+      relay_count: 0,
+      user_type: 'mobile',
+      source: 'app',
+    }));
+    await collection('reports').insertMany(safeDocs);
+
+    const results = await reportStore.getRescueView(center.lat, center.lng, 50, { scanCap: 5 });
+    expect(results.length).toBeLessThanOrEqual(5);
+    expect(results[0].id).toBe('gap14-p1-victim');
+    expect(results[0].status).toBe('need_help');
+    expect(results[0].priority_label).toBe('P1');
   });
 });
 
@@ -207,5 +252,21 @@ describe('reportStore.getStats', () => {
     expect(stats.injured).toBe(1);
     expect(stats.need_help).toBe(1);
     expect(stats.active_disasters).toBe(0);
+  });
+});
+
+describe('2.5D floor_num auto-parsing', () => {
+  it('parses HK floor strings (14/F, G/F, B2, UNKNOWN) into numeric floor_num', async () => {
+    await reportStore.upsertReport(makeReport({ id: 'fl-14', floor: '14/F' }));
+    await reportStore.upsertReport(makeReport({ id: 'fl-gf', floor: 'G/F' }));
+    await reportStore.upsertReport(makeReport({ id: 'fl-b2', floor: 'B2' }));
+    await reportStore.upsertReport(makeReport({ id: 'fl-unk', floor: 'UNKNOWN' }));
+
+    const docs = await collection('reports').find({ _id: { $in: ['fl-14', 'fl-gf', 'fl-b2', 'fl-unk'] } }).toArray();
+    const byId = Object.fromEntries(docs.map((d) => [d._id, d]));
+    expect(byId['fl-14'].floor_num).toBe(14);
+    expect(byId['fl-gf'].floor_num).toBe(0);
+    expect(byId['fl-b2'].floor_num).toBe(-2);
+    expect(byId['fl-unk'].floor_num).toBeNull();
   });
 });

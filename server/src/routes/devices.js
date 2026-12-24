@@ -22,7 +22,7 @@ module.exports = function createDevicesRouter() {
   const router = express.Router();
 
   // Light limiter — devices re-register on app launch / location change.
-  const deviceLimiter = rateLimit({ windowMs: 60 * 1000, max: 60, message: 'Too many device updates.' });
+  const deviceLimiter = rateLimit({ prefix: 'devices-register', windowMs: 60 * 1000, max: 60, message: 'Too many device updates.' });
 
   /** Resolve an optional Bearer token to a user id (no error if absent/invalid). */
   async function optionalUserId(req) {

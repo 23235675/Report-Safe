@@ -68,4 +68,20 @@ describe('TSP API Engine', () => {
     const doc = await collection('tsp_towers').findOne({ tower_id: 'tower_A' });
     expect(doc.status).toBe('DOWN');
   });
+
+  it('should return 400 (not 500) on invalid telemetry or tower payload', async () => {
+    const res1 = await fetch(`${base}/api/tsp/telemetry`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ records: [{ subscriber_token: '', lat: 999 }] }),
+    });
+    expect(res1.status).toBe(400);
+
+    const res2 = await fetch(`${base}/api/tsp/towers`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ tower_id: 't1', status: 'EXPLODED' }),
+    });
+    expect(res2.status).toBe(400);
+  });
 });

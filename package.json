@@ -19,6 +19,7 @@
     "db:up": "cd server && npm run db:up",
     "db:down": "cd server && npm run db:down",
     "db:reset": "cd server && npm run db:reset",
+    "db:hk-scenarios": "node server/src/db/replaceEmergencyData.js",
     "sim:tsp": "node scripts/sim-tsp.js"
   },
   "devDependencies": {

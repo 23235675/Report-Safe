@@ -7,11 +7,29 @@ import { randomUUID } from 'expo-crypto';
 import { Ionicons } from '@expo/vector-icons';
 import { submitReport } from '../services/syncService';
 import type { PendingReport, ReportStatus } from '../api/apiClient';
+import { userStorage } from '../db/userStorage';
 import { isValidHKID, normalizeHKID } from '../utils/hkid';
-import { resolveLocation } from '../utils/location';
+import { resolveLocationWithSource } from '../utils/location';
 import { C, R, SHADOW, statusColor, statusDim, STATUS_ICON } from '../theme';
 import VisibilityChip from '../components/VisibilityChip';
 import { useTranslation } from '../i18n';
+
+const USER_KEY = 'rs_user';
+
+function readStoredUser(): { name: string; phone: string; personal_id: string } {
+  try {
+    const raw = userStorage.get(USER_KEY);
+    if (!raw) return { name: '', phone: '', personal_id: '' };
+    const p = JSON.parse(raw) as { name?: string | null; phone?: string | null; personal_id?: string | null };
+    return {
+      name: p.name || '',
+      phone: p.phone || '',
+      personal_id: p.personal_id || '',
+    };
+  } catch {
+    return { name: '', phone: '', personal_id: '' };
+  }
+}
 
 type StatusOption = {
   value:  ReportStatus;
@@ -25,7 +43,6 @@ const SELF_STATUSES: StatusOption[] = [
 ];
 
 const PROXY_STATUSES: StatusOption[] = [
-  { value: 'safe',              subKey: 'report.subProxySafe' },
   { value: 'injured',           subKey: 'report.subProxyInjured' },
   { value: 'need_help',         subKey: 'report.subProxyNeedHelp' },
   { value: 'awaiting_response', subKey: 'report.subProxyAwaiting' },
@@ -48,15 +65,22 @@ interface Props {
 export default function ReportScreen({ route }: Props): React.JSX.Element {
   const { t, statusLabel } = useTranslation();
   const params        = route?.params;
-  const [isProxy,     setIsProxy]     = useState(params?.proxy === true);
-  const [subjectName, setSubjectName] = useState(params?.prefilledName ?? '');
-  const [reporterName,setReporterName]= useState('');
+  const initProxy     = params?.proxy === true;
+  const storedUser    = readStoredUser();
+  const [isProxy,     setIsProxy]     = useState(initProxy);
+  const [subjectName, setSubjectName] = useState(
+    initProxy ? (params?.prefilledName ?? '') : (params?.prefilledName ?? storedUser.name)
+  );
+  const [reporterName,setReporterName]= useState(initProxy ? storedUser.name : '');
   const [status,      setStatus]      = useState<ReportStatus>(
-    params?.initialStatus ?? 'safe'
+    params?.initialStatus && !(params?.proxy && params.initialStatus === 'safe')
+      ? params.initialStatus
+      : (params?.proxy ? 'injured' : 'safe')
   );
   const [notes,       setNotes]       = useState('');
-  const [phone,       setPhone]       = useState('');
-  const [personalId,  setPersonalId]  = useState('');
+  const [floor,       setFloor]       = useState('');
+  const [phone,       setPhone]       = useState(initProxy ? '' : storedUser.phone);
+  const [personalId,  setPersonalId]  = useState(initProxy ? '' : storedUser.personal_id);
   const [submitting,  setSubmitting]  = useState(false);
   const [message,     setMessage]     = useState<{ kind: string; text: string } | null>(null);
   const [success,     setSuccess]     = useState(false);
@@ -64,19 +88,35 @@ export default function ReportScreen({ route }: Props): React.JSX.Element {
 
   const statusOptions = isProxy ? PROXY_STATUSES : SELF_STATUSES;
   const showNotes     = status === 'injured' || status === 'need_help';
+  const isEmergencySelf = !isProxy && (status === 'need_help' || status === 'injured');
 
-  // Reset status when switching proxy mode if current status is proxy-only
+  // Auto-prefill when toggling between self and proxy mode
   useEffect(() => {
-    if (!isProxy && !SELF_STATUSES.find((s) => s.value === status)) {
-      setStatus('safe');
+    const u = readStoredUser();
+    if (!isProxy) {
+      if (!subjectName && u.name) setSubjectName(u.name);
+      if (!phone && u.phone) setPhone(u.phone);
+      if (!personalId && u.personal_id) setPersonalId(u.personal_id);
+    } else if (!reporterName && u.name) {
+      setReporterName(u.name);
     }
   }, [isProxy]);
+
+  // Reset status when switching proxy mode if current status is invalid for the mode
+  useEffect(() => {
+    if (isProxy && status === 'safe') {
+      setStatus('injured');
+    } else if (!isProxy && !SELF_STATUSES.find((s) => s.value === status)) {
+      setStatus('safe');
+    }
+  }, [isProxy, status]);
 
   function resetForm(): void {
     setSubjectName('');
     setReporterName('');
-    setStatus('safe');
+    setStatus(isProxy ? 'injured' : 'safe');
     setNotes('');
+    setFloor('');
     setPhone('');
     setPersonalId('');
     setMessage(null);
@@ -93,10 +133,11 @@ export default function ReportScreen({ route }: Props): React.JSX.Element {
       setMessage({ kind: 'error', text: t('report.errReporter') });
       return;
     }
-    // Phone + HKID are required basic data for self-reports. For proxy
-    // reports they are requested but not blocking — the reporter may not
-    // know the subject's HKID, and a missing ID must never stop a rescue.
-    if (!isProxy) {
+    // For routine "safe" self-reports, require phone + HKID for identity matching.
+    // For emergency self-reports (need_help / injured) and proxy reports, never
+    // block rescue on a missing phone/HKID — backend ReportSchema allows both
+    // as optional/nullable (never-lose-a-report invariant).
+    if (!isProxy && !isEmergencySelf) {
       if (!phone.trim()) {
         setMessage({ kind: 'error', text: t('report.errPhone') });
         return;
@@ -116,14 +157,16 @@ export default function ReportScreen({ route }: Props): React.JSX.Element {
 
     try {
       const id     = randomUUID();
-      const loc    = await resolveLocation();
+      const loc    = await resolveLocationWithSource();
       const report: PendingReport = {
         id,
         name:          subjectName.trim(),
         status,
         lat:           loc.lat,
         lng:           loc.lng,
+        location_precision: loc.source,
         medical_notes: showNotes ? notes.trim() || null : null,
+        floor:         floor.trim() || null,
         phone:         phone.trim() || null,
         personal_id:   personalId.trim() ? normalizeHKID(personalId) : null,
         created_at:    Date.now(),
@@ -286,7 +329,11 @@ export default function ReportScreen({ route }: Props): React.JSX.Element {
         ) : null}
 
         <Text style={S.fieldLabel}>
-          {isProxy ? t('report.hkidProxy') : t('report.hkidSelf')}
+          {isProxy
+            ? t('report.hkidProxy')
+            : isEmergencySelf
+              ? t('report.hkidOptionalEmergency')
+              : t('report.hkidSelf')}
         </Text>
         <TextInput
           style={S.input}
@@ -299,7 +346,11 @@ export default function ReportScreen({ route }: Props): React.JSX.Element {
         />
 
         <Text style={S.fieldLabel}>
-          {isProxy ? t('report.phoneProxy') : t('report.phoneSelf')}
+          {isProxy
+            ? t('report.phoneProxy')
+            : isEmergencySelf
+              ? t('report.phoneOptionalEmergency')
+              : t('report.phoneSelf')}
         </Text>
         <TextInput
           style={S.input}
@@ -307,6 +358,15 @@ export default function ReportScreen({ route }: Props): React.JSX.Element {
           onChangeText={setPhone}
           keyboardType="phone-pad"
           placeholder="+852 ..."
+          placeholderTextColor={C.textLo}
+        />
+
+        <Text style={S.fieldLabel}>{t('report.floorLabel')}</Text>
+        <TextInput
+          style={S.input}
+          value={floor}
+          onChangeText={setFloor}
+          placeholder={t('report.floorPlaceholder')}
           placeholderTextColor={C.textLo}
         />
 
@@ -318,7 +378,11 @@ export default function ReportScreen({ route }: Props): React.JSX.Element {
 
         {/* Submit */}
         <TouchableOpacity
-          style={[S.submitBtn, submitting && S.submitDisabled]}
+          style={[
+            S.submitBtn,
+            status === 'need_help' && S.submitBtnCritical,
+            submitting && S.submitDisabled,
+          ]}
           onPress={onSubmit}
           disabled={submitting}
           activeOpacity={0.8}
@@ -429,9 +493,12 @@ const S = StyleSheet.create({
   locText: { flex: 1, fontSize: 12, color: C.textMd, lineHeight: 17 },
 
   submitBtn: {
-    flexDirection: 'row', gap: 8, backgroundColor: C.amber, height: 54,
+    flexDirection: 'row', gap: 8, backgroundColor: C.govBlue, height: 54,
     alignItems: 'center', justifyContent: 'center', marginTop: 24, borderRadius: R.sm,
     ...SHADOW.card,
+  },
+  submitBtnCritical: {
+    backgroundColor: C.critical,
   },
   submitDisabled: { opacity: 0.45 },
   submitText: {

@@ -53,42 +53,47 @@
   --accent-hover:    #034E4B;
   --accent-active:   #023B39;
 
-  /* Status — hues match the Admin console exactly (AdminView.vue .st-* classes)
-     so every status reads the same colour on the citizen UI and the admin UI.
-     These are the ONLY hued tokens; the rest of the app stays brand-green. */
-  --safe:             #1a7a3f;
-  --safe-dim:         #e8f9ee;
-  --safe-border:      #a7e0bd;
-  --safe-hover:       #146431;
+  /* Status — Public Family 3-hue semantic palette (WCAG AA on white & dim tints):
+     Green (#15803D) = Safe, Amber (#B45309) = Injured/Awaiting/Pot.Missing,
+     Red (#DC2626) = Need Help/Missing/Critical, Neutral Slate = Deceased/Privacy. */
+  --safe:             #15803d;
+  --safe-dim:         #ecfdf5;
+  --safe-border:      #a7f3d0;
+  --safe-hover:       #166534;
 
-  --injured:          #9a5f00;
-  --injured-dim:      #fff4e0;
-  --injured-border:   #f0d49a;
+  --injured:          #b45309;
+  --injured-dim:      #fffbeb;
+  --injured-border:   #fde68a;
 
-  --need-help:        #c0392b;
-  --need-help-dim:    #fde8e8;
-  --need-help-border: #f3b0b0;
-  --need-help-hover:  #a12d21;
+  --need-help:        #dc2626;
+  --need-help-dim:    #fef2f2;
+  --need-help-border: #fecaca;
+  --need-help-hover:  #b91c1c;
 
-  --awaiting:         #9a5f00;
-  --awaiting-dim:     #fff4e0;
-  --awaiting-border:  #f0d49a;
+  --awaiting:         #b45309;
+  --awaiting-dim:     #fffbeb;
+  --awaiting-border:  #fde68a;
 
-  --pot-missing:         #9a5f00;
-  --pot-missing-dim:     #fff4e0;
-  --pot-missing-border:  #f0d49a;
+  --pot-missing:         #b45309;
+  --pot-missing-dim:     #fffbeb;
+  --pot-missing-border:  #fde68a;
 
-  --missing:          #c0392b;
-  --missing-dim:      #fde8e8;
-  --missing-border:   #f3b0b0;
+  --missing:          #dc2626;
+  --missing-dim:      #fef2f2;
+  --missing-border:   #fecaca;
 
-  --rescued:          #1a7abf;
-  --rescued-dim:      #e8f4fd;
-  --rescued-border:   #b3dcf3;
+  --rescued:          #0f766e;
+  --rescued-dim:      #f0fdfa;
+  --rescued-border:   #99f6e4;
 
-  --deceased:         #555555;
-  --deceased-dim:     #f0f0f0;
-  --deceased-border:  #d0d0d0;
+  --deceased:         #52525b;
+  --deceased-dim:     #f4f4f5;
+  --deceased-border:  #d4d4d8;
+
+  /* Privacy tier — strictly neutral slate (never red/triage alarm hue) */
+  --privacy-coarse:        #475569;
+  --privacy-coarse-dim:    #f1f5f9;
+  --privacy-coarse-border: #cbd5e1;
 
   /* Aliases */
   --critical:       var(--need-help);
@@ -110,9 +115,9 @@
   --p3:     var(--awaiting);
   --p3-dim: var(--awaiting-dim);
 
-  /* Typography — Beacon: Plus Jakarta Sans (humanist UI) + IBM Plex Mono (data) */
-  --font-ui:   'Plus Jakarta Sans', 'Segoe UI', system-ui, sans-serif;
-  --font-mono: 'IBM Plex Mono', 'Courier New', monospace;
+  /* Typography — Beacon: Plus Jakarta Sans + macOS/HK Traditional Chinese fallback + IBM Plex Mono */
+  --font-ui:   'Plus Jakarta Sans', 'PingFang HK', 'Noto Sans TC', 'Segoe UI', system-ui, sans-serif;
+  --font-mono: 'IBM Plex Mono', 'SF Mono', ui-monospace, 'Courier New', monospace;
 
   /* Spacing (4px base) — unchanged, so the re-skin causes zero layout reflow */
   --sp-1: 4px;  --sp-2: 8px;   --sp-3: 12px; --sp-4: 16px;

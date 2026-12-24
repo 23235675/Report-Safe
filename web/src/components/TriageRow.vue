@@ -44,6 +44,7 @@ function relativeTime(ts) {
       <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 2px; flex-wrap: wrap;">
         <span style="font-size: 12px; font-weight: 700; color: var(--text-hi);">{{ report.name }}</span>
         <StatusBadge :status="report.status" :short="true" :vivid="true" />
+        <span v-if="report.floor" class="floor-tag">{{ report.floor }}</span>
         <SourceBadge 
           :source="report.reported_by === 'family' ? 'proxy' : (report.source || 'app')" 
           :timestamp="report.updated_at" 
@@ -74,6 +75,13 @@ function relativeTime(ts) {
   color: var(--awaiting); background: var(--awaiting-dim);
   border: 1px solid var(--awaiting-border); border-radius: 4px;
   padding: 0 4px; text-transform: uppercase;
+}
+.floor-tag {
+  display: inline-flex; align-items: center;
+  font-size: 9px; font-weight: 700; font-family: var(--font-mono);
+  color: #38bdf8; background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 4px;
+  padding: 1px 5px;
 }
 .inline-ico { display: inline-flex; align-items: center; gap: 3px; }
 </style>

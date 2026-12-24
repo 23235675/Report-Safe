@@ -104,4 +104,35 @@ describe('Batch Relay (Sprint 3)', () => {
     expect(processedIds).not.toContain(id2); // expired
     expect(processedIds).not.toContain(id3); // bad sig - should fail if cryptoHelper is fixed
   });
+
+  it('normalizes legacy uppercase mesh statuses (UNRESPONSIVE -> awaiting_response, MISSING -> missing, SAFE -> safe)', async () => {
+    const now = new Date().toISOString();
+    const idUnresp = uuid();
+    const idMiss = uuid();
+    const idSafe = uuid();
+
+    const res = await fetch(`${base}/api/reports/batch-relay`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${DEFAULT_GOV_TOKEN}`
+      },
+      body: JSON.stringify({
+        relayId: uuid(),
+        reports: [
+          { originalPayload: { reportId: idUnresp, status: 'UNRESPONSIVE', lat: 22.28, lng: 114.16, timestamp: now }, signature: 'valid_sig' },
+          { originalPayload: { reportId: idMiss, status: 'MISSING', lat: 22.28, lng: 114.16, timestamp: now }, signature: 'valid_sig' },
+          { originalPayload: { reportId: idSafe, status: 'SAFE', lat: 22.28, lng: 114.16, timestamp: now }, signature: 'valid_sig' },
+        ],
+      }),
+    });
+
+    expect(res.status).toBe(201);
+    const rUnresp = await collection('reports').findOne({ _id: idUnresp });
+    const rMiss = await collection('reports').findOne({ _id: idMiss });
+    const rSafe = await collection('reports').findOne({ _id: idSafe });
+    expect(rUnresp.status).toBe('awaiting_response');
+    expect(rMiss.status).toBe('missing');
+    expect(rSafe.status).toBe('safe');
+  });
 });

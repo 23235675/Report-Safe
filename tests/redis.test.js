@@ -91,6 +91,22 @@ describe.skipIf(skip)('Redis-backed rate limiter — cross-instance counter shar
     });
     expect(blocked).toBe(true);
   });
+
+  it('isolates counters between distinct limiter prefixes on the same IP and window', async () => {
+    setRedisClient(client1);
+    const otpLim = createRedisRateLimiter({ prefix: 'otp-iso', windowMs: 60_000, max: 2 });
+    const loginLim = createRedisRateLimiter({ prefix: 'login-iso', windowMs: 60_000, max: 2 });
+
+    const mockReq = { ip: '10.0.0.2-prefix-test' };
+    const okRes = { setHeader: () => {}, status: () => ({ json: () => {} }) };
+
+    for (let i = 0; i < 2; i++) {
+      await new Promise((r) => otpLim(mockReq, okRes, r));
+    }
+    let loginPassed = false;
+    await new Promise((r) => loginLim(mockReq, okRes, () => { loginPassed = true; r(); }));
+    expect(loginPassed).toBe(true);
+  });
 });
 
 describe.skipIf(skip)('Redis pair — connectRedisPair()', () => {

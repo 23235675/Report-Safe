@@ -8,6 +8,9 @@ const { boundingBox } = require('../services/reportStore');
 const { haversineKm } = require('../lib/geo');
 const { SafePlaceCreateSchema, SafePlaceQuerySchema } = require('../lib/zodSchemas');
 const { mapId, unwrap } = require('../lib/mongoMap');
+const { logger } = require('../lib/logger');
+
+const GEO_SCAN_CAP = 5000;
 
 // Public list projection — never exposes the submitter, status, or review fields.
 const PUBLIC_PROJECTION = { name: 1, lat: 1, lng: 1, description: 1, capacity: 1, disaster_id: 1, active: 1, created_at: 1 };
@@ -35,7 +38,7 @@ module.exports = function createSafePlacesRouter() {
         const bb = boundingBox(lat, lng, radius);
         filter.lat = { $gte: bb.latMin, $lte: bb.latMax };
         filter.lng = { $gte: bb.lngMin, $lte: bb.lngMax };
-        const docs = await collection('safe_places').find(filter).project(PUBLIC_PROJECTION).toArray();
+        const docs = await collection('safe_places').find(filter).project(PUBLIC_PROJECTION).limit(GEO_SCAN_CAP).toArray();
         const within = [];
         for (const d of docs) {
           const distance_km = haversineKm(lat, lng, d.lat, d.lng);
@@ -48,7 +51,7 @@ module.exports = function createSafePlacesRouter() {
       const docs = await collection('safe_places').find(filter).project(PUBLIC_PROJECTION).sort({ created_at: -1 }).toArray();
       return res.json({ ok: true, data: docs.map(mapId) });
     } catch (err) {
-      console.error('[routes/safePlaces GET /] failed:', err);
+      logger.error('[routes/safePlaces GET /] failed:', err);
       return res.status(500).json({ error: 'Internal server error' });
     }
   });
@@ -80,7 +83,7 @@ module.exports = function createSafePlacesRouter() {
       await collection('safe_places').insertOne(doc);
       return res.status(201).json({ ok: true, data: mapId(doc) });
     } catch (err) {
-      console.error('[routes/safePlaces POST /] failed:', err);
+      logger.error('[routes/safePlaces POST /] failed:', err);
       return res.status(500).json({ error: 'Internal server error' });
     }
   });
@@ -107,7 +110,7 @@ module.exports = function createSafePlacesRouter() {
       });
       return res.json({ ok: true, data: safe_places });
     } catch (err) {
-      console.error('[routes/safePlaces GET /pending] failed:', err);
+      logger.error('[routes/safePlaces GET /pending] failed:', err);
       return res.status(500).json({ error: 'Internal server error' });
     }
   });
@@ -131,7 +134,7 @@ module.exports = function createSafePlacesRouter() {
       }
       return res.json({ ok: true, data: mapId(doc) });
     } catch (err) {
-      console.error('[routes/safePlaces PUT /:id/status] failed:', err);
+      logger.error('[routes/safePlaces PUT /:id/status] failed:', err);
       return res.status(500).json({ error: 'Internal server error' });
     }
   });

@@ -16,6 +16,37 @@ function devLocationOverride(): { lat: number; lng: number } | null {
   return Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : null;
 }
 
+export type LocationSource = 'gps' | 'dev_override' | 'fallback';
+
+export interface ResolvedLocation {
+  lat: number;
+  lng: number;
+  source: LocationSource;
+}
+
+/**
+ * Resolve device location WITH source metadata (`gps` | `dev_override` | `fallback`)
+ * so callers can distinguish real/dev fixes from the HK-centre fallback (FR-9.3 / FR-9.5).
+ */
+export async function resolveLocationWithSource(timeoutMs = 8000): Promise<ResolvedLocation> {
+  const dev = devLocationOverride();
+  if (dev) return { ...dev, source: 'dev_override' };
+  try {
+    const perm = await Location.requestForegroundPermissionsAsync();
+    if (perm.status !== 'granted') return { ...DEFAULT_LOCATION, source: 'fallback' };
+    const pos = await Promise.race([
+      Location.getCurrentPositionAsync({}),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), timeoutMs)),
+    ]);
+    if (pos) return { lat: pos.coords.latitude, lng: pos.coords.longitude, source: 'gps' };
+    const last = await Location.getLastKnownPositionAsync().catch(() => null);
+    if (last) return { lat: last.coords.latitude, lng: last.coords.longitude, source: 'gps' };
+    return { ...DEFAULT_LOCATION, source: 'fallback' };
+  } catch {
+    return { ...DEFAULT_LOCATION, source: 'fallback' };
+  }
+}
+
 /**
  * Resolve the device location WITHOUT ever hanging. `getCurrentPositionAsync`
  * has no built-in timeout and never resolves when there's no GPS fix — exactly
@@ -23,20 +54,6 @@ function devLocationOverride(): { lat: number; lng: number } | null {
  * forever. Cap the wait, then fall back to the last known fix, then HK centre.
  */
 export async function resolveLocation(timeoutMs = 8000): Promise<{ lat: number; lng: number }> {
-  const dev = devLocationOverride();
-  if (dev) return dev;
-  try {
-    const perm = await Location.requestForegroundPermissionsAsync();
-    if (perm.status !== 'granted') return DEFAULT_LOCATION;
-    const pos = await Promise.race([
-      Location.getCurrentPositionAsync({}),
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), timeoutMs)),
-    ]);
-    if (pos) return { lat: pos.coords.latitude, lng: pos.coords.longitude };
-    const last = await Location.getLastKnownPositionAsync().catch(() => null);
-    if (last) return { lat: last.coords.latitude, lng: last.coords.longitude };
-    return DEFAULT_LOCATION;
-  } catch {
-    return DEFAULT_LOCATION;
-  }
+  const res = await resolveLocationWithSource(timeoutMs);
+  return { lat: res.lat, lng: res.lng };
 }

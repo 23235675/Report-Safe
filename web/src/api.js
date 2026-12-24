@@ -50,8 +50,8 @@ export async function initAuth() {
 
 async function request(path, options = {}, _retried = false) {
   const res = await fetch(`${BASE}${path}`, {
-    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
     ...options,
+    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
   });
   let body = null;
   try { body = await res.json(); } catch { body = null; }
@@ -115,8 +115,59 @@ export async function getHeatmap() {
   return reshape(await request('/api/zones/heatmap'), 'heatmap');
 }
 
+const RESCUER_ID_KEY = 'rs_gov_rescuer_id';
+
+/**
+ * Stable session-level rescuer identifier for EOC clearance audit trails (Q11).
+ * Reuses a persisted callsign or generated UUID across the /gov session instead
+ * of minting a random UUID on every clearance click.
+ */
+export function getRescuerId() {
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      const existing = sessionStorage.getItem(RESCUER_ID_KEY);
+      if (existing && existing.trim()) return existing.trim();
+      const generated = (typeof crypto !== 'undefined' && crypto.randomUUID)
+        ? crypto.randomUUID()
+        : '00000000-0000-4000-8000-000000000001';
+      sessionStorage.setItem(RESCUER_ID_KEY, generated);
+      return generated;
+    }
+  } catch { /* ignore */ }
+  return '00000000-0000-4000-8000-000000000001';
+}
+
+export function setRescuerCallsign(callsign) {
+  const clean = String(callsign || '').trim().slice(0, 64);
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      if (clean) sessionStorage.setItem(RESCUER_ID_KEY, clean);
+      else sessionStorage.removeItem(RESCUER_ID_KEY);
+    }
+  } catch { /* ignore */ }
+  return getRescuerId();
+}
+
+export async function clearDangerZone(tileId, govToken, opts = {}) {
+  const authToken = govToken || (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('gov_token') : null);
+  const headers = authToken ? { Authorization: `Bearer ${authToken}` } : authHeader();
+  const rescuerId = opts.rescuerId || getRescuerId();
+  const payload = {
+    rescuerId,
+    timestamp: new Date().toISOString(),
+    ...(opts.clearanceNotes ? { clearanceNotes: opts.clearanceNotes } : {}),
+    ...(opts.floor_from != null && opts.floor_from !== '' ? { floor_from: Number(opts.floor_from) } : {}),
+    ...(opts.floor_to != null && opts.floor_to !== '' ? { floor_to: Number(opts.floor_to) } : {}),
+  };
+  return request(`/api/zones/${encodeURIComponent(tileId)}/clear`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+  });
+}
+
 export async function submitQuickReply(token, status, lat, lng) {
-  return request('/api/reports/quick', {
+  return request(`/api/quick-reply/${token}`, {
     method: 'POST',
     body: JSON.stringify({ token, status, lat, lng }),
   });
@@ -135,6 +186,94 @@ export async function triggerDisaster(payload, token) {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}` },
     body: JSON.stringify(payload),
+  });
+}
+
+export async function deactivateDisaster(disasterId, token) {
+  const authToken = token || (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('gov_token') : null);
+  const headers = authToken ? { Authorization: `Bearer ${authToken}` } : authHeader();
+  return request(`/api/disasters/${encodeURIComponent(disasterId)}/deactivate`, {
+    method: 'POST',
+    headers,
+    body: '{}',
+  });
+}
+
+export async function getDisasterClassification(disasterId, token) {
+  const authToken = token || (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('gov_token') : null);
+  const headers = authToken ? { Authorization: `Bearer ${authToken}` } : authHeader();
+  return request(`/api/disasters/${encodeURIComponent(disasterId)}/classification`, { headers });
+}
+
+export async function patchDisasterClassification(disasterId, payload, token) {
+  const authToken = token || (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('gov_token') : null);
+  const headers = authToken ? { Authorization: `Bearer ${authToken}` } : authHeader();
+  return request(`/api/disasters/${encodeURIComponent(disasterId)}/classification`, {
+    method: 'PATCH',
+    headers,
+    body: JSON.stringify(payload),
+  });
+}
+
+/* ── Phase 3: Situational Summary, PDPO Roster, Timeline & Forecast (gov-only) ─ */
+
+export async function getDisasterSituational(disasterId, token) {
+  const authToken = token || (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('gov_token') : null);
+  const headers = authToken ? { Authorization: `Bearer ${authToken}` } : authHeader();
+  return request(`/api/disasters/${encodeURIComponent(disasterId)}/situational`, { headers });
+}
+
+export async function getDisasterRoster(disasterId, params = {}, token) {
+  const authToken = token || (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('gov_token') : null);
+  const headers = authToken ? { Authorization: `Bearer ${authToken}` } : authHeader();
+  const qs = new URLSearchParams();
+  if (params.grid_id) qs.set('grid_id', params.grid_id);
+  if (params.bucket)  qs.set('bucket', params.bucket);
+  if (params.status)  qs.set('status', params.status);
+  if (params.limit != null)  qs.set('limit', String(Math.min(Number(params.limit) || 50, 100)));
+  if (params.offset != null) qs.set('offset', String(Math.max(Number(params.offset) || 0, 0)));
+  const q = qs.toString();
+  return request(`/api/disasters/${encodeURIComponent(disasterId)}/roster${q ? `?${q}` : ''}`, { headers });
+}
+
+export async function getDisasterSnapshots(disasterId, token) {
+  const authToken = token || (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('gov_token') : null);
+  const headers = authToken ? { Authorization: `Bearer ${authToken}` } : authHeader();
+  return request(`/api/disasters/${encodeURIComponent(disasterId)}/snapshots`, { headers });
+}
+
+export async function getDisasterForecast(disasterId, horizons = [15, 30], token) {
+  const authToken = token || (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('gov_token') : null);
+  const headers = authToken ? { Authorization: `Bearer ${authToken}` } : authHeader();
+  const hStr = Array.isArray(horizons) ? horizons.join(',') : String(horizons || '15,30');
+  return request(`/api/disasters/${encodeURIComponent(disasterId)}/forecast?horizons=${encodeURIComponent(hStr)}`, { headers });
+}
+
+/* ── Frontline Multi-Source Signal Fusion (Phase 2 — gov-only) ──────────────── */
+
+export async function getSignalCandidates(token, status = 'PENDING_CONFIRM') {
+  const authToken = token || (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('gov_token') : null);
+  const headers = authToken ? { Authorization: `Bearer ${authToken}` } : authHeader();
+  return reshape(await request(`/api/signals/candidates?status=${encodeURIComponent(status)}`, { headers }), 'candidates');
+}
+
+export async function confirmSignalCandidate(id, payload, token) {
+  const authToken = token || (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('gov_token') : null);
+  const headers = authToken ? { Authorization: `Bearer ${authToken}` } : authHeader();
+  return request(`/api/signals/candidates/${encodeURIComponent(id)}/confirm`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload || {}),
+  });
+}
+
+export async function dismissSignalCandidate(id, payload, token) {
+  const authToken = token || (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('gov_token') : null);
+  const headers = authToken ? { Authorization: `Bearer ${authToken}` } : authHeader();
+  return request(`/api/signals/candidates/${encodeURIComponent(id)}/dismiss`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload || {}),
   });
 }
 
@@ -199,13 +338,58 @@ export async function deleteShelter(id, token) {
   });
 }
 
+export async function requestOtp(phone) {
+  return request('/api/users/request-otp', { method: 'POST', body: JSON.stringify({ phone }) });
+}
+
 export async function registerUser(payload) {
   return request('/api/users/register', { method: 'POST', body: JSON.stringify(payload) });
 }
 
-/** Phone-only login for an existing account → returns user + token pair. */
-export async function loginUser(phone) {
-  return request('/api/users/login', { method: 'POST', body: JSON.stringify({ phone }) });
+/** Phone-only login for an existing account (with optional OTP code) → returns user + token pair. */
+export async function loginUser(phone, otp_code = null) {
+  return request('/api/users/login', {
+    method: 'POST',
+    body: JSON.stringify(otp_code ? { phone, otp_code } : { phone }),
+  });
+}
+
+/* ── Missing-person case management (P1-3 — gov/volunteer) ─────────────────── */
+
+export async function listMissingPersons(token, status = '') {
+  const authToken = token || (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('gov_token') : null);
+  const headers = authToken ? { Authorization: `Bearer ${authToken}` } : authHeader();
+  const qs = status ? `?status=${encodeURIComponent(status)}` : '';
+  return reshape(await request(`/api/missing-persons${qs}`, { headers }), 'cases');
+}
+
+export async function createMissingPerson(payload, token) {
+  const authToken = token || (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('gov_token') : null);
+  const headers = authToken ? { Authorization: `Bearer ${authToken}` } : authHeader();
+  return request('/api/missing-persons', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateMissingPerson(id, payload, token) {
+  const authToken = token || (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('gov_token') : null);
+  const headers = authToken ? { Authorization: `Bearer ${authToken}` } : authHeader();
+  return request(`/api/missing-persons/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers,
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function closeMissingPerson(id, token) {
+  const authToken = token || (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('gov_token') : null);
+  const headers = authToken ? { Authorization: `Bearer ${authToken}` } : authHeader();
+  return request(`/api/missing-persons/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers,
+  });
 }
 
 /* ── Safe places (citizen-submitted refuge locations) ──────────────────────── */
@@ -384,4 +568,63 @@ export async function adminListDevices(params = {}) {
   const qs = new URLSearchParams(params).toString();
   return reshape(await adminRequest(`/api/admin/devices${qs ? `?${qs}` : ''}`), 'rows');
 }
+export async function deleteAccount(id) {
+  return request(`/api/users/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: authHeader(),
+  });
+}
+
+export async function adminGetAutoTrigger() {
+  return (await adminRequest('/api/admin/settings/auto-trigger')).data;
+}
+
+export async function adminSetAutoTrigger(enabled) {
+  return (await adminRequest('/api/admin/settings/auto-trigger', {
+    method: 'PATCH',
+    body: JSON.stringify({ enabled: Boolean(enabled) }),
+  })).data;
+}
+
+export async function adminGetFrontlineAutoTrigger() {
+  return (await adminRequest('/api/admin/settings/frontline-auto-trigger')).data;
+}
+
+export async function adminSetFrontlineAutoTrigger(enabled) {
+  return (await adminRequest('/api/admin/settings/frontline-auto-trigger', {
+    method: 'PATCH',
+    body: JSON.stringify({ enabled: Boolean(enabled) }),
+  })).data;
+}
+
+export async function adminGetFrontline() {
+  return (await adminRequest('/api/admin/frontline')).data;
+}
+
+export async function adminListIncidents(params = {}) {
+  const qs = new URLSearchParams();
+  if (params.status) qs.set('status', params.status);
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return (await adminRequest(`/api/admin/incidents${suffix}`)).data;
+}
+
+export async function adminGetTsp() {
+  return (await adminRequest('/api/admin/tsp')).data;
+}
+
 export async function adminDeleteDevice(id) { return adminRequest(`/api/admin/devices/${id}`, { method: 'DELETE' }); }
+
+/** Phase 4C: Hong Kong CSDI Building footprints + height via Express cached proxy. */
+export async function fetchHkBuildings(bbox) {
+  const qs = bbox ? `?bbox=${encodeURIComponent(Array.isArray(bbox) ? bbox.join(',') : bbox)}` : '';
+  const res = await fetch(`${BASE}/api/hk-geo/buildings${qs}`);
+  if (!res.ok) throw new Error(`HK buildings proxy HTTP ${res.status}`);
+  return res.json();
+}
+
+/** Phase 4C: DATA.GOV.HK Home Affairs Department Temporary Shelters via Express cached proxy. */
+export async function fetchHkOfficialShelters() {
+  const res = await fetch(`${BASE}/api/hk-geo/shelters`);
+  if (!res.ok) throw new Error(`HK shelters proxy HTTP ${res.status}`);
+  return res.json();
+}

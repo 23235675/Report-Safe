@@ -1,13 +1,14 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
 const { setup } = require('../server/src/db/setup');
 const { collection, closeDb } = require('../server/src/db/mongo');
-const { computeStatuses, getAllStates } = require('../server/src/services/tspInferenceEngine');
+const { computeStatuses, getAllStates, stopEngine } = require('../server/src/services/tspInferenceEngine');
 
 beforeAll(async () => {
   await setup();
 }, 30000);
 
 afterAll(async () => {
+  stopEngine();
   await closeDb();
 });
 
@@ -16,8 +17,7 @@ beforeEach(async () => {
   await collection('disasters').deleteMany({});
   await collection('reports').deleteMany({});
   await collection('tsp_towers').deleteMany({});
-  // Clear module cache
-  getAllStates().length = 0; // Wait, we can't clear a Map returned as array, but we'll recompute and it overwrites cache
+  await collection('tsp_inferred_states').deleteMany({});
 });
 
 describe('TSP Inference Engine (Alg A)', () => {
@@ -46,7 +46,7 @@ describe('TSP Inference Engine (Alg A)', () => {
     });
 
     await computeStatuses();
-    const states = getAllStates();
+    const states = await getAllStates();
     const userState = states.find(s => s.status === 'UNRESPONSIVE' && s.lat === 22.3);
     
     // In code it uses Map cache where key is token, but getAllStates returns array of values.
@@ -80,7 +80,7 @@ describe('TSP Inference Engine (Alg A)', () => {
     });
 
     await computeStatuses();
-    const states = getAllStates();
+    const states = await getAllStates();
     const userState = states.find(s => s.lat === 22.0);
     expect(userState).toBeDefined();
     expect(userState.status).toBe('CONFIRMED_SAFE'); // Active overrode Proxy
@@ -104,9 +104,78 @@ describe('TSP Inference Engine (Alg A)', () => {
     });
 
     await computeStatuses();
-    const states = getAllStates();
+    const states = await getAllStates();
     const userState = states.find(s => s.lat === 22.1);
     expect(userState).toBeDefined();
     expect(userState.status).toBe('ACTIVE_EMERGENCY');
+  });
+
+  it('classifies awaiting_response and potentially_missing direct reports as CONFIRMED_DISTRESS (risk 100), not LIKELY_SAFE', async () => {
+    const nowIso = new Date().toISOString();
+    await collection('tsp_telemetry').insertMany([
+      { subscriber_token: 't_awaiting', lat: 22.28, lng: 114.15, tower_id: 'tower_ok', timestamp: nowIso },
+      { subscriber_token: 't_pot_missing', lat: 22.29, lng: 114.16, tower_id: 'tower_ok', timestamp: nowIso },
+    ]);
+    await collection('reports').insertMany([
+      { user_id: 't_awaiting', status: 'awaiting_response', created_at: Date.now() },
+      { user_id: 't_pot_missing', status: 'potentially_missing', created_at: Date.now() },
+    ]);
+
+    await computeStatuses();
+    const states = await getAllStates();
+    const sAwait = states.find((s) => s.subscriber_token === 't_awaiting');
+    const sPot = states.find((s) => s.subscriber_token === 't_pot_missing');
+
+    expect(sAwait).toBeDefined();
+    expect(sAwait.status).toBe('CONFIRMED_DISTRESS');
+    expect(sAwait.risk_score).toBe(100);
+
+    expect(sPot).toBeDefined();
+    expect(sPot.status).toBe('CONFIRMED_DISTRESS');
+    expect(sPot.risk_score).toBe(100);
+  });
+
+  it('GAP-06: maps direct deceased report to terminal CONFIRMED_DECEASED (risk_score 0, confidence 100) and heatmap ignores it', async () => {
+    const { updateHeatmap } = require('../server/src/services/heatmapEngine');
+    const nowIso = new Date().toISOString();
+    const lat = 22.261;
+    const lng = 114.122;
+
+    await collection('danger_grid_cache').deleteMany({});
+    await collection('tsp_telemetry').insertOne({
+      subscriber_token: 't_deceased_user',
+      lat,
+      lng,
+      tower_id: 'tower_ok',
+      timestamp: nowIso,
+    });
+    await collection('reports').insertOne({
+      user_id: 't_deceased_user',
+      status: 'deceased',
+      lat,
+      lng,
+      created_at: Date.now(),
+      updated_at: Date.now(),
+    });
+
+    await computeStatuses();
+    const states = await getAllStates();
+    const sDec = states.find((s) => s.subscriber_token === 't_deceased_user');
+
+    expect(sDec).toBeDefined();
+    expect(sDec.status).toBe('CONFIRMED_DECEASED');
+    expect(sDec.risk_score).toBe(0);
+    expect(sDec.confidence_score).toBe(100);
+
+    await updateHeatmap();
+    const grid = await collection('danger_grid_cache').findOne({
+      center_lat: { $gt: 22.256, $lt: 22.266 },
+      center_lng: { $gt: 114.117, $lt: 114.127 },
+    });
+    expect(grid).not.toBeNull();
+    expect(grid.danger_score).toBe(0);
+    expect(grid.counts).toEqual({ distress: 0, missing: 0, proxy: 0, safe: 0 });
+
+    await collection('tsp_inferred_states').deleteMany({ subscriber_token: 't_deceased_user' });
   });
 });
