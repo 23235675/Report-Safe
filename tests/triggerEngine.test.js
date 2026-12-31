@@ -133,3 +133,39 @@ describe('triggerEngine.activateDisaster', () => {
     expect(await collection('disasters').countDocuments({})).toBe(1);
   });
 });
+
+describe('POST /api/disasters/trigger auth guard (TC-E03)', () => {
+  it('TC-E03: rejects missing or non-gov Bearer token with 401 Unauthorized', async () => {
+    const express = require('express');
+    const createDisastersRouter = require('../server/src/routes/disasters');
+    const app = express();
+    app.use(express.json());
+    app.use('/api/disasters', createDisastersRouter(fakeIo));
+
+    let srv;
+    await new Promise((resolve) => { srv = app.listen(0, resolve); });
+    const url = `http://127.0.0.1:${srv.address().port}/api/disasters/trigger`;
+    const payload = { type: 'typhoon', severity: 4, lat: 22.3, lng: 114.17, radius_km: 30 };
+
+    try {
+      const noAuth = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      expect(noAuth.status).toBe(401);
+
+      const citizenAuth = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer citizen-non-gov-token',
+        },
+        body: JSON.stringify(payload),
+      });
+      expect(citizenAuth.status).toBe(401);
+    } finally {
+      await new Promise((resolve) => srv.close(resolve));
+    }
+  });
+});

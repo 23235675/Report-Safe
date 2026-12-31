@@ -20,7 +20,8 @@
     "db:down": "cd server && npm run db:down",
     "db:reset": "cd server && npm run db:reset",
     "db:hk-scenarios": "node server/src/db/replaceEmergencyData.js",
-    "sim:tsp": "node scripts/sim-tsp.js"
+    "sim:tsp": "node scripts/sim-tsp.js",
+    "bench:concurrency": "node scripts/bench-concurrency.js"
   },
   "devDependencies": {
     "@babel/plugin-transform-class-properties": "^7.29.7",

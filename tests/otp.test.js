@@ -103,4 +103,11 @@ describe('register/login OTP gating (HTTP)', () => {
     const res = await reg(p, { otp: '000000' });
     expect(res.status).toBe(401);
   });
+
+  it('TC-A04: login with an unregistered phone returns 404 prompting registration', async () => {
+    const res = await post('/api/users/login', { phone: '98887777' });
+    expect(res.status).toBe(404);
+    const body = await res.json();
+    expect(body.error).toMatch(/register first/i);
+  });
 });

@@ -178,4 +178,49 @@ describe('TSP Inference Engine (Alg A)', () => {
 
     await collection('tsp_inferred_states').deleteMany({ subscriber_token: 't_deceased_user' });
   });
+
+  it('TC-U02: scores UP-tower silent in-zone devices as HIGH_RISK_MISSING (85 for 1–2h; 100 for >2h)', async () => {
+    const min90Ago = new Date(Date.now() - 90 * 60 * 1000).toISOString();
+    const min150Ago = new Date(Date.now() - 150 * 60 * 1000).toISOString();
+
+    await collection('disasters').insertOne({
+      active: true,
+      lat: 22.31,
+      lng: 114.18,
+      radius_km: 10,
+    });
+    await collection('tsp_towers').insertOne({
+      tower_id: 'tower_up_tc_u02',
+      status: 'UP',
+    });
+    await collection('tsp_telemetry').insertMany([
+      {
+        subscriber_token: 't_up_90m',
+        lat: 22.31,
+        lng: 114.18,
+        tower_id: 'tower_up_tc_u02',
+        timestamp: min90Ago,
+      },
+      {
+        subscriber_token: 't_up_150m',
+        lat: 22.311,
+        lng: 114.181,
+        tower_id: 'tower_up_tc_u02',
+        timestamp: min150Ago,
+      },
+    ]);
+
+    await computeStatuses();
+    const states = await getAllStates();
+    const s90 = states.find((s) => s.subscriber_token === 't_up_90m');
+    const s150 = states.find((s) => s.subscriber_token === 't_up_150m');
+
+    expect(s90).toBeDefined();
+    expect(s90.status).toBe('HIGH_RISK_MISSING');
+    expect(s90.risk_score).toBe(85);
+
+    expect(s150).toBeDefined();
+    expect(s150.status).toBe('HIGH_RISK_MISSING');
+    expect(s150.risk_score).toBe(100);
+  });
 });

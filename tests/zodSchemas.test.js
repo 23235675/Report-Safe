@@ -101,6 +101,13 @@ describe('ReportSchema with identity fields', () => {
     expect(r.success).toBe(true);
     expect(r.data.floor).toBeNull();
   });
+
+  it('TC-B04: accepts latitude +/-90 boundaries and rejects lat=90.1 or -90.1', () => {
+    expect(ReportSchema.safeParse({ ...base, lat: 90, lng: 180 }).success).toBe(true);
+    expect(ReportSchema.safeParse({ ...base, lat: -90, lng: -180 }).success).toBe(true);
+    expect(ReportSchema.safeParse({ ...base, lat: 90.1 }).success).toBe(false);
+    expect(ReportSchema.safeParse({ ...base, lat: -90.1 }).success).toBe(false);
+  });
 });
 
 describe('UserRegisterSchema — registration requires phone + name + HKID + consent', () => {
